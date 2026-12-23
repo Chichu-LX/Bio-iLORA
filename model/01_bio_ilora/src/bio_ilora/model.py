@@ -58,6 +58,7 @@ class Step7Config:
     entity_prefix_dropout: float = 0.0
     route_mode: str = "paired"
     route_width: int = 32
+    standardize_endpoints: bool = False
     disable_observed_attention: bool = False
     source_blind: bool = False
     disable_degree_features: bool = False
@@ -82,7 +83,7 @@ class Step7Config:
                 raise ValueError("V5 requires semantic community features and a positive route width")
             if self.route_mode not in edge_routing.MODES:
                 raise ValueError(f"invalid route_mode: {self.route_mode}")
-        elif self.route_mode != "paired" or self.disable_observed_attention or self.source_blind or self.disable_degree_features:
+        elif self.standardize_endpoints or self.route_mode != "paired" or self.disable_observed_attention or self.source_blind or self.disable_degree_features:
             raise ValueError("controlled routing switches require the V5 variant")
         positive_fields = {
             "architecture_version": self.architecture_version,
@@ -623,7 +624,7 @@ class CommunityTransformerFusion(nn.Module):
         self.source_emb = nn.Embedding(cfg.num_sources, cfg.d_model)
         self.affinity_type_emb = nn.Embedding(cfg.num_affinity_types, cfg.d_model)
         self.endpoints = (
-            edge_routing.EndpointSummary(cfg.raw_feature_dim - 10, cfg.route_width, cfg.route_mode)
+            edge_routing.EndpointSummary(cfg.raw_feature_dim - 10, cfg.route_width, cfg.route_mode, cfg.standardize_endpoints)
             if cfg.is_v5 and cfg.route_mode in edge_routing.ENDPOINT_MODES else None
         )
         extra_dim = 2 * (cfg.route_width + 1) if self.endpoints is not None else 0

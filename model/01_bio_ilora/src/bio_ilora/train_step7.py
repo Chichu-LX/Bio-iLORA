@@ -149,6 +149,7 @@ def train_smoke(args) -> None:
         entity_prefix_dropout=args.entity_prefix_dropout,
         route_mode=args.route_mode,
         route_width=args.route_width,
+        standardize_endpoints=args.standardize_endpoints,
         disable_observed_attention=args.disable_observed_attention,
         source_blind=args.source_blind,
         disable_degree_features=args.disable_degree_features,
@@ -307,6 +308,7 @@ def train_real(args) -> None:
         entity_prefix_dropout=args.entity_prefix_dropout,
         route_mode=args.route_mode,
         route_width=args.route_width,
+        standardize_endpoints=args.standardize_endpoints,
         disable_observed_attention=args.disable_observed_attention,
         source_blind=args.source_blind,
         disable_degree_features=args.disable_degree_features,
@@ -396,7 +398,7 @@ def train_real(args) -> None:
                 f"checkpoint architecture_version={checkpoint_version}, "
                 f"current={cfg.architecture_version}."
             )
-        if cfg.is_v5 and ckpt.get("config") != vars(cfg):
+        if cfg.is_v5 and Step7Config(**ckpt["config"]) != cfg:
             raise RuntimeError("V5 resume requires identical model and control settings")
         raw_model = model.module if hasattr(model, "module") else model
         raw_model.load_state_dict(ckpt["model_state"], strict=True)
@@ -574,6 +576,7 @@ def main(argv=None) -> None:
         default="v4_routing_ilora",
     )
     parser.add_argument("--route-mode", choices=edge_routing.MODES, default="paired")
+    parser.add_argument("--standardize-endpoints", action="store_true")
     parser.add_argument("--route-width", type=int, default=32)
     parser.add_argument("--disable-observed-attention", action="store_true")
     parser.add_argument("--source-blind", action="store_true")

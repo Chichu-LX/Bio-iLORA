@@ -36,13 +36,29 @@ def swap_mass(weights: torch.Tensor) -> torch.Tensor:
 class EndpointSummary(nn.Module):
     """Use community features only, without side, position, degree or source IDs."""
 
-    def __init__(self, feature_dim: int, width: int, mode: str):
+    def __init__(self, feature_dim: int, width: int, mode: str, standardize: bool = False):
         super().__init__()
         if mode not in ENDPOINT_MODES or feature_dim <= 0:
             raise ValueError("endpoint routing needs semantic features and a valid mode")
         self.mode = mode
+        self.standardize = standardize
         self.drug = nn.ModuleList(nn.Linear(feature_dim, width) for _ in range(2))
         self.protein = nn.ModuleList(nn.Linear(feature_dim, width) for _ in range(2))
+
+    @staticmethod
+    def standardize_nodes(values, mask):
+        """Center each projected channel over valid nodes on one side.
+
+        No observed edge or batch statistics enter this transform. Singleton
+        sides retain their projection, since there is no pairing contrast.
+        """
+        w = mask.unsqueeze(-1).to(values.dtype)
+        count = w.sum(1, keepdim=True)
+        mean = (w * values).sum(1, keepdim=True) / count.clamp_min(1)
+        centered = (values - mean) * w
+        variance = centered.square().sum(1, keepdim=True) / count.clamp_min(1)
+        normalized = centered * torch.rsqrt(variance + 1e-5)
+        return torch.where(count > 1, normalized, values * w)
 
     def forward(self, batch):
         raw, side = batch["tokens"], batch["token_side"]
@@ -63,6 +79,9 @@ class EndpointSummary(nn.Module):
             total = weights.sum((1, 2), keepdim=True)
             weights = weights / torch.where(total > 0, total, torch.ones_like(total))
             u, v = self.drug[scale](features), self.protein[scale](features)
+            if self.standardize:
+                u = self.standardize_nodes(u, ligand)
+                v = self.standardize_nodes(v, target)
             if self.mode == "marginal":
                 left = (weights.sum(2).unsqueeze(-1) * u).sum(1)
                 right = (weights.sum(1).unsqueeze(-1) * v).sum(1)

@@ -123,6 +123,8 @@ def run(args):
                          "--output-dir", str(out), "--repeat-data", "--max-steps", str(args.steps),
                          "--seed", str(seed), "--lambda-dti", "1", "--lambda-dta", "0",
                          "--d-model", str(args.width), "--layers", str(args.layers)]
+                if args.standardize_endpoints and arm in "DEFGH":
+                    train.append("--standardize-endpoints")
                 if arm in "GH":
                     train.append("--disable-observed-attention")
                 train_step7.main(train)
@@ -150,6 +152,7 @@ def main(argv=None):
         parser.add_argument("--" + field, required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--seeds", type=int, nargs="+", default=[41, 42, 43])
     parser.add_argument("--arms", choices=["ABCDE", "ABCDEFGH"], default="ABCDE")
+    parser.add_argument("--standardize-endpoints", action="store_true")
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--layers", type=int, default=4)
@@ -158,6 +161,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.layers < 2 or args.steps < 1 or args.width <= 0 or args.width % 8 or args.batch_size < 1:
         parser.error("use at least two layers, positive steps and batch size, and width divisible by eight")
+    if min(args.seeds) <= 0:
+        parser.error("use positive seeds")
     if len(set(args.seeds)) != len(args.seeds):
         parser.error("training seeds must be distinct")
     run(args)

@@ -118,3 +118,14 @@ def test_strict_semantics(tmp_path):
         CommunityFeatureProvider(path, 3, strict=True)
     with pytest.raises(KeyError, match="community vector"):
         CommunityFeatureProvider(path, 1, strict=True).get("drug", "x", "macro", 0)
+
+
+def test_standardization_uses_only_valid_nodes_and_no_edge_information():
+    values = torch.tensor([[[1.], [3.], [900.]]])
+    valid = torch.tensor([[True, True, False]])
+    result = EndpointSummary.standardize_nodes(values, valid)
+    torch.testing.assert_close(result, torch.tensor([[[-1.], [1.], [0.]]]), atol=1e-5, rtol=0)
+    for mode in ["marginal", "paired"]:
+        net = model(mode, standardize_endpoints=True)
+        equal = torch.allclose(net(graph())["h_graph"], net(graph(True))["h_graph"])
+        assert equal == (mode == "marginal")
