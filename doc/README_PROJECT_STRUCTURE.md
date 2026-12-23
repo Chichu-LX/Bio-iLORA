@@ -11,10 +11,10 @@ model/          可训练模型与基线，采用独立 src-layout 包
 data/           原始、中间、处理后、特征、划分和外部数据
 data_process/   下载、清洗、社区、统一、验证、流水线和划分脚本
 experiments/    01--12 论文实验及公共只读资源
-old_code/       废弃实现、旧 runner、旧日志和重构前快照
+doc/            技术文档、使用说明和代码审查
 scripts/        当前受支持的命令行入口
 results/        运行输出；旧结果只作历史追溯
-reports/        审核、迁移和待办记录
+reports/        本地历史指标与审计数据
 ```
 
 ## 模型

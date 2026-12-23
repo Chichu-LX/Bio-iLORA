@@ -2,7 +2,7 @@
 
 Research code for graph-conditioned low-rank adaptation in joint drug–target interaction classification and affinity regression. The active implementation uses architecture version 3 and pair-graph schema 2.
 
-[逐文件代码审查与优化建议](reports/CODE_REVIEW_FILES.md) · [Project structure](README_PROJECT_STRUCTURE.md) · [Model variants](model/01_bio_ilora/src/bio_ilora/README.md) · [Data layout](data/README.md)
+[文档目录](doc/README.md) · [逐文件代码审查与优化建议](doc/CODE_REVIEW_FILES.md) · [Project structure](doc/README_PROJECT_STRUCTURE.md) · [Model variants](doc/bio_ilora.md) · [Data layout](doc/data.md)
 
 ## Check the code locally
 

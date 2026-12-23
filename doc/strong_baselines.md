@@ -14,7 +14,7 @@ unique training entities only; validation entities are transform-only.
 The default commands run one predeclared model configuration and fixed patch
 weight. Validation-set model/blend sweeps require an explicit research flag and
 are tuning-only. Older full-train and multi-configuration runners are archived
-under `old_code/experiments/strong_baseline_tuning/`.
+outside the working tree.
 
 Embedding NPZ readers accept object-dtype IDs only for trusted, locally
 generated legacy caches. Untrusted NPZ/pickle inputs must not be loaded.

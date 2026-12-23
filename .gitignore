@@ -10,7 +10,6 @@
 /ppt_assets/
 /.claude/
 /data/*
-!/data/README.md
 /for-submission-AAAI/**
 !/for-submission-AAAI/AAAI-2026-Latex-Unified-main/
 !/for-submission-AAAI/AAAI-2026-Latex-Unified-main/figures/
@@ -20,12 +19,8 @@
 !/experiments/**/*.py
 !/experiments/**/*.pml
 /reports/*
-!/reports/CODE_REVIEW_FILES.md
 /*.md
 !/README.md
-!/README_PROJECT_STRUCTURE.md
-!/README_PRE_ILORA_PIPELINE.md
-!/REFACTOR_MIGRATION_20260724.md
 
 .DS_Store
 .env*
@@ -51,3 +46,7 @@ __pycache__/
 .venv/
 dist/
 build/
+
+!/data/.gitkeep
+/doc/local/
+/doc/journal_plan/
