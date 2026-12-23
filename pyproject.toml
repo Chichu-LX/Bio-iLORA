@@ -1,0 +1,13 @@
+[tool.pytest.ini_options]
+testpaths = [
+  "model/01_bio_ilora/tests",
+  "model/02_llm_bio_lora/tests",
+  "model/03_strong_baselines/tests",
+  "data_process/tests",
+]
+pythonpath = [
+  "model/01_bio_ilora/src",
+  "model/02_llm_bio_lora/src",
+  "model/03_strong_baselines/src",
+]
+addopts = "-ra"

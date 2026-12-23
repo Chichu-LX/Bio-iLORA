@@ -1,0 +1,46 @@
+{
+  "asset_root": "model-assets",
+  "huggingface_root": "model-assets/huggingface",
+  "models": [
+    {
+      "key": "esm2_3b",
+      "role": "protein sequence embedding",
+      "repo_id": "facebook/esm2_t36_3B_UR50D",
+      "repo_type": "model",
+      "required": true,
+      "notes": "ESM-2 3B, required by user for protein encoder assets."
+    },
+    {
+      "key": "unimol",
+      "role": "ligand 3D/atom embedding",
+      "repo_id": "dptech/Uni-Mol-Models",
+      "repo_type": "model",
+      "required": false,
+      "notes": "Uni-Mol model assets for later ligand encoder integration."
+    },
+    {
+      "key": "chemberta2",
+      "role": "SMILES contrast encoder",
+      "repo_id": "DeepChem/ChemBERTa-77M-MTR",
+      "repo_type": "model",
+      "required": false,
+      "notes": "ChemBERTa-style molecular language model."
+    },
+    {
+      "key": "molformer_xl",
+      "role": "SMILES contrast encoder",
+      "repo_id": "ibm-research/MoLFormer-XL-both-10pct",
+      "repo_type": "model",
+      "required": false,
+      "notes": "MolFormer XL checkpoint."
+    },
+    {
+      "key": "pubmedbert",
+      "role": "community text summary encoder",
+      "repo_id": "microsoft/BiomedNLP-PubMedBERT-base-uncased-abstract-fulltext",
+      "repo_type": "model",
+      "required": false,
+      "notes": "Biomedical text encoder for later summary-token experiments."
+    }
+  ]
+}

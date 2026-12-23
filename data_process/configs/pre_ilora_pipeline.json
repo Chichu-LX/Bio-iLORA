@@ -1,0 +1,15 @@
+{
+  "project_dir": "/root/dti-dta",
+  "python": "/root/anaconda3/envs/dti_dta/bin/python",
+  "datasets": "bindingdb,pdbbind,davis,kiba",
+  "output_dir": "data/03_processed/unified",
+  "workers": 8,
+  "pair_shards": 4,
+  "gpu_list": "0",
+  "topk_cross": 8,
+  "max_leiden_residues": 1200,
+  "bindingdb_full": true,
+  "rcsb_limit": 500,
+  "commit_every": 1000,
+  "validation_mode": "quick"
+}

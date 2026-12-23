@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bio-ilora"
+version = "0.2.0"
+description = "Architecture-version-3 Bio-iLORA model for joint DTI/DTA prediction"
+requires-python = ">=3.9"
+dependencies = ["torch"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

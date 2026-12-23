@@ -1,0 +1,28 @@
+{
+  "model_variant": "v2_prefix_frozen",
+  "architecture_version": 3,
+  "description": "Second-version model: v1 baseline plus frozen entity feature prefix tokens. Paper-aligned runs require complete offline ligand/protein embedding caches; hash fallback is diagnostic only.",
+  "required_embedding_cache": {
+    "drug": "data/04_features/embeddings/bio_ilora_drug_prefix_embeddings.npz",
+    "target": "data/04_features/embeddings/bio_ilora_target_prefix_embeddings.npz"
+  },
+  "train_paths": [
+    "data/05_splits/step7/unified_train.jsonl.gz",
+    "data/06_external/step7/yamanishi_08_warm_train.jsonl.gz"
+  ],
+  "eval_paths": {
+    "unified_valid": "data/05_splits/step7/unified_valid.jsonl.gz",
+    "yamanishi_warm_test": "data/06_external/step7/yamanishi_08_warm_test.jsonl.gz",
+    "csar_dta_test": "data/06_external/step7/csar_nrc_hiq_dta_test.jsonl.gz"
+  },
+  "d_model": 256,
+  "layers": 4,
+  "heads": 8,
+  "dropout": 0.1,
+  "lr": 0.00008,
+  "lambda_dti": 0.6,
+  "lambda_dta": 0.4,
+  "dta_loss": "huber",
+  "dta_huber_beta": 1.0,
+  "dta_negative_weight": 0.0
+}

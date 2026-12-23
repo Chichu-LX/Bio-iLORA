@@ -1,0 +1,25 @@
+{
+  "model_variant": "v3_latent_ilora",
+  "architecture_version": 3,
+  "description": "13.7: prefix-enhanced Community Transformer with Poisson/Laplace latent graph bias and dynamic iLORA on q/v projections.",
+  "required_embedding_cache": {
+    "drug": "data/04_features/embeddings/bio_ilora_drug_prefix_embeddings.npz",
+    "target": "data/04_features/embeddings/bio_ilora_target_prefix_embeddings.npz"
+  },
+  "recommended": {
+    "max_steps": 80000,
+    "d_model": 256,
+    "layers": 4,
+    "heads": 8,
+    "lr": 0.00008,
+    "lambda_dti": 0.6,
+    "lambda_dta": 0.4,
+    "lambda_latent": 0.001,
+    "dta_loss": "huber",
+    "dta_huber_beta": 1.0,
+    "dta_negative_weight": 0.0,
+    "latent_edge_threshold": 0.25,
+    "latent_density_target": 0.2,
+    "latent_bias_scale_init": 0.25
+  }
+}
