@@ -156,6 +156,8 @@ def detect_communities(num_nodes: int, edges: List[Tuple[int, int, float]], reso
         return [], "empty"
     if num_nodes == 1:
         return [[0]], "single"
+    if not any(a != b for a, b, _ in edges):
+        return [[i] for i in range(num_nodes)], "edgeless"
     try:
         import igraph as ig
         import leidenalg
@@ -1259,6 +1261,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-leiden-residues", type=int, default=1200)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--skip-pairs", action="store_true")
+    parser.add_argument("--require-leiden", action="store_true",
+                        help="Refuse a connected-component fallback for Plan A")
     return parser.parse_args()
 
 
@@ -1281,9 +1285,18 @@ def main() -> None:
     gpu_list = [x.strip() for x in args.gpu_list.split(",") if x.strip()]
     print(f"[start] {now()} out_dir={out_dir} datasets={datasets}", flush=True)
     results = {}
+    if args.require_leiden:
+        import igraph
+        import leidenalg
+        if detect_communities(2, [(0, 1, 1.0)])[1] != "leiden":
+            raise RuntimeError("Leiden dependency check failed")
     results["unified_pairs"] = build_unified_pairs(out_dir, datasets, args.max_pairs_per_dataset, args.overwrite)
     unified_path = out_dir / "unified_dta_pairs.csv.gz"
     results["entities"] = build_entities(out_dir, unified_path, args.workers, args.max_leiden_residues, args.overwrite)
+    if args.require_leiden:
+        counts = results["entities"]["counters"]
+        if any(counts.get(f"{scale}_method_connected_components") for scale in ["small", "macro"]):
+            raise RuntimeError("entity cache contains connected-component fallback, inspect before splitting")
     results["valid_pairs"] = filter_valid_pairs(out_dir, unified_path, args.overwrite)
     if not args.skip_pairs:
         results["pair_graphs"] = build_pair_graphs(out_dir, unified_path, args.pair_shards, gpu_list, args.topk_cross, args.overwrite)

@@ -129,3 +129,14 @@ def test_standardization_uses_only_valid_nodes_and_no_edge_information():
         net = model(mode, standardize_endpoints=True)
         equal = torch.allclose(net(graph())["h_graph"], net(graph(True))["h_graph"])
         assert equal == (mode == "marginal")
+
+
+def test_group_bootstrap_pairs_training_seeds_without_replicating_rows():
+    from bio_ilora.paired_ap import bootstrap
+    labels = [0, 1, 1, 0]
+    groups = ["a", "a", "b", "b"]
+    first = [[0., 1., 1., 0.], [1., 0., 0., 1.]]
+    report = bootstrap(labels, groups, first, first[::-1], repetitions=25)
+    assert report["n_groups"] == 2 and report["n_examples"] == 4
+    assert report["seed_deltas"] == [0.5, -0.5]
+    assert report["percentile_95"] == [0., 0.]

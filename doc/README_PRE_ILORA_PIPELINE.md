@@ -21,9 +21,6 @@ iLORA 变体融合模块
 ## 目录规范
 
 ```text
-configs/
-  pre_ilora_pipeline.json
-
 data_process/
   01_download/
   02_prepare/
@@ -32,7 +29,7 @@ data_process/
   05_validation/
   06_pipeline/
   07_split_builders/
-  configs/
+  configs/pre_ilora_pipeline.json
 
 scripts/
   run_pre_ilora_pipeline.sh

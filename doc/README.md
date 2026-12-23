@@ -4,6 +4,7 @@
 
 | 需要做什么 | 入口 |
 | --- | --- |
+| 运行方案 A | [V5 数据、训练、对照和统计](PLAN_A.md) |
 | 了解目录与依赖 | [项目结构](README_PROJECT_STRUCTURE.md) · [数据布局](data.md) |
 | 准备数据 | [预处理](pipeline.md) · [流水线](README_PRE_ILORA_PIPELINE.md) |
 | 查看模型 | [模型概览](models.md) · [基础模型与旧版消融](bio_ilora.md) · [传统基线](strong_baselines.md) |

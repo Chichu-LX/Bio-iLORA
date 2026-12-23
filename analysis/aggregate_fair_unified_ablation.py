@@ -67,7 +67,7 @@ def finite(value: Any) -> float | None:
 def flatten_eval(path: Path) -> dict[str, Any]:
     data = read_json(path)
     dti = data.get("dti") or {}
-    if not data or not dti or not data.get("num_samples"):
+    if not data or not (dti or data.get("dta_measured")) or not data.get("num_samples"):
         raise ValueError(f"{path}: missing or empty evaluation")
     subset = next((k for k in ("dta_measured", "dta_positive_only", "dta_all") if k in data), "missing")
     dta = data.get(subset) or {}
@@ -79,7 +79,7 @@ def flatten_eval(path: Path) -> dict[str, Any]:
         "normalization": data.get("dta_normalization_path"),
         "threshold": finite(dti.get("threshold")),
         "fixed_f1": finite(dti.get("f1")),
-        "n": data.get("num_samples"),
+        "n": data.get("num_dti_samples", data.get("num_samples")) if dti else dta.get("num_samples"),
         "positive": data.get("num_positive"),
         "negative": data.get("num_negative"),
         "auroc": finite(dti.get("auroc")),

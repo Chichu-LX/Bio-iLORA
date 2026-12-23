@@ -5,7 +5,7 @@ reconciled manuscript. It does not run the upstream data pipeline.
 
 ## Supported variants
 
-Only the following six variants are active:
+The active variants include the [Plan A protocol](PLAN_A.md).
 
 | Variant | Prefix | Latent bipartite graph | Adapter |
 |---|---:|---:|---|
@@ -13,6 +13,7 @@ Only the following six variants are active:
 | `v2_prefix_frozen` | yes | no | none |
 | `v3_latent_ilora` | yes | yes | graph-conditioned dynamic LoRA |
 | `v4_routing_ilora` | yes | yes | graph-conditioned routed LoRA |
+| `v5_edge_routing_ilora` | yes | no | observed endpoint routing or matched control |
 | `static_lora` | yes | no | static LoRA |
 | `token_pooled_dynamic_lora` | yes | no | token-conditioned dynamic LoRA |
 
@@ -44,7 +45,8 @@ prefix, padding, ligand--ligand, and protein--protein pairs are excluded.
 
 Regularization is the documented combination of Poisson KL, closed-form
 Laplace KL, and an upper density-budget penalty computed from the differentiable
-expected active-edge probability. Hard realized density is a diagnostic only.
+weighted activity. The continuous Poisson multiplier scales amplitude. The diagnostics
+separate sample nonzero probability, weighted activity and thresholded location density.
 
 ## Training objective
 
@@ -58,7 +60,8 @@ Measured affinity rows have weight 1. Rows without an affinity measurement have
 weight 0, including DTI-negative rows whose affinity was artificially forced to
 zero and binary-only positive rows.
 `--dta-negative-weight` defaults to `0.0`; changing it is an explicit ablation.
-DTI labels are inferred before any per-source DTA normalization.
+Only explicit binary labels with positive DTI mask enter classification. A measured
+affinity alone never supplies a binary label. V5 rejects nonzero forced-negative weights.
 The label-construction rule is used for this supervision mask and for audit
 artifacts only. It is not embedded into the model, because forced-zero and
 binary-only rules can otherwise reveal the DTI target.
@@ -70,7 +73,7 @@ Real training consumes pair-graph JSONL shards from
 must distinguish ligand (`0`) and protein (`1`) community tokens; special tokens
 use a negative side ID.
 
-V2/V3/V4 and the two LoRA controls require complete frozen drug and target
+V2/V3/V4/V5 and the two LoRA controls require complete frozen drug and target
 embedding caches. Missing entity IDs fail fast. The
 `--allow-hash-prefix-fallback` option exists only to reproduce explicitly
 labelled diagnostics; results using it do not support the manuscript's cached

@@ -62,3 +62,11 @@ def test_dti_unknown_still_contributes_to_measured_affinity():
     assert metrics["f1"] == 1 and metrics["rmse"] > 1
     with pytest.raises(ValueError, match="DTI"):
         supplement.align_predictions(frame, frame.drop(columns="dti_weight"))
+
+
+def test_dta_only_evaluation_is_accepted(tmp_path):
+    path = tmp_path / "csar.json"
+    path.write_text(json.dumps({"num_samples": 3, "num_dti_samples": 0, "dti": None,
+                                "dta_measured": {"num_samples": 3, "rmse": 1.25}}))
+    row = flatten_eval(path)
+    assert row["rmse"] == 1.25 and row["n"] == 3 and row["auprc"] is None

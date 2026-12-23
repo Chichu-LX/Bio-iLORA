@@ -41,6 +41,8 @@ def preflight(args):
         overlaps = manifest["overlap_groups"]
         if manifest["mode"] != split or overlaps["pair"] or overlaps[split.split("-")[1]]:
             raise ValueError(f"inconsistent split or leakage in {split}")
+        if manifest["policy"] != "canonical-isomeric-exact-v1":
+            raise ValueError("unsupported split manifest")
         audits[split] = manifest
         for part in ("train", "valid"):
             h = hashlib.sha256()
@@ -64,7 +66,7 @@ def preflight(args):
                 raise ValueError(f"modified {split}/{part}")
             if labels != {0, 1}:
                 raise ValueError(f"need both classes in {split}/{part}")
-    if audits[SPLITS[0]]["inputs"] != audits[SPLITS[1]]["inputs"]:
+    if any(audits[SPLITS[0]][key] != audits[SPLITS[1]][key] for key in ("inputs", "seed")):
         raise ValueError("inconsistent supervision pools")
     return audits
 
@@ -105,7 +107,7 @@ def run(args):
     version = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent,
                              text=True, capture_output=True).stdout.strip()
     record = dict(settings=vars(args), split_manifests=audits, git=version,
-                  assets={p.name: checksum(p) for p in (args.summary, args.drug, args.target)})
+                  assets={str(p): checksum(p) for p in (args.summary, args.drug, args.target)})
     (args.output / "protocol.json").write_text(json.dumps(record, indent=2, default=str))
     common = ["--device", args.device, "--batch-size", str(args.batch_size),
               "--community-summary-path", str(args.summary), "--community-feature-dim", "10",

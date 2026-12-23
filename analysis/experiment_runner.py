@@ -348,7 +348,7 @@ def draw_network(path: Path, title: str, nodes: list[tuple[str, str]], edges: li
 
 def metric_from_eval(path: Path) -> dict[str, Any]:
     data = load_json(path, {})
-    dti = data.get("dti", {}) if isinstance(data, dict) else {}
+    dti = (data.get("dti") or {}) if isinstance(data, dict) else {}
     dta = (
         data.get("dta_measured", {})
         or data.get("dta_positive_only", {})

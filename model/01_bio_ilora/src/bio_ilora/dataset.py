@@ -332,8 +332,9 @@ class CommunityFeatureProvider:
                         for i, comm in enumerate(row.get("macro_communities") or [])
                     ]
                 self.features[(entity_type, entity_id)] = {"small": small, "macro": macro}
-                self.pool.setdefault((entity_type, "small"), []).extend(small)
-                self.pool.setdefault((entity_type, "macro"), []).extend(macro)
+                if not strict:
+                    self.pool.setdefault((entity_type, "small"), []).extend(small)
+                    self.pool.setdefault((entity_type, "macro"), []).extend(macro)
 
     def get(self, entity_type: str, entity_id: str, scale: str, idx: int) -> List[float]:
         if self.output_dim <= 0:
