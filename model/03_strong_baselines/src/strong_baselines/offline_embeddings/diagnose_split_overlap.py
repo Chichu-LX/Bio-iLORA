@@ -16,7 +16,9 @@ def iter_rows(path: Path):
             obj = json.loads(line)
             affinity = float(obj.get("affinity_label") or 0.0)
             label = obj.get("dti_label")
-            y = int(label if label is not None else (1 if affinity > 0 else 0))
+            if label in (None, "") or not float(obj.get("dti_weight", 1)):
+                continue
+            y = int(float(label))
             yield (
                 str(obj.get("drug_id") or ""),
                 str(obj.get("target_id") or ""),

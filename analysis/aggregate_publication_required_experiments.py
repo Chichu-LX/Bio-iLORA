@@ -263,6 +263,8 @@ def update_exp09_and_exp04() -> None:
         labels = data["dti_label"].astype(int)
         probs = data["dti_probability"].astype(float)
         entropy = data["routing_entropy"].astype(float)
+        known = data.get("dti_weight", labels >= 0) > 0
+        labels, probs, entropy = labels[known], probs[known], entropy[known]
         correct = ((probs >= 0.5).astype(int) == labels).astype(float)
         conf = np.maximum(probs, 1.0 - probs)
         error = 1.0 - correct

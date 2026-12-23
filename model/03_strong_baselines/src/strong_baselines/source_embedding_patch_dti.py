@@ -7,13 +7,14 @@ prediction vector by patching those sources over an existing fallback model.
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
 import json
 import math
 import copy
 from collections import Counter, defaultdict
 from pathlib import Path
+
+from .dti_utils import read_jsonl
 
 import numpy as np
 import torch
@@ -26,12 +27,6 @@ from .pair_memory_lgbm import infer_dti
 
 def stable_hash(text: str) -> int:
     return int(hashlib.md5(text.encode("utf-8")).hexdigest(), 16)
-
-
-def read_jsonl(path: Path):
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        for line in fh:
-            yield json.loads(line)
 
 
 def split_bucket(drug: str, target: str, modulo: int = 10) -> int:

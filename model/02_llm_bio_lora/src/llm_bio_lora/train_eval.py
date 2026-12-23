@@ -194,6 +194,7 @@ def evaluate(
     labels: list[np.ndarray] = []
     aff_p: list[np.ndarray] = []
     aff_y: list[np.ndarray] = []
+    dti_w: list[np.ndarray] = []
     aff_w: list[np.ndarray] = []
     pair_ids: list[str] = []
     sources: list[str] = []
@@ -203,6 +204,7 @@ def evaluate(
         batch = move_batch(batch, device)
         out = model(batch["input_ids"], batch["attention_mask"], batch["condition"])
         logits.append(out["dti_logit"].float().cpu().numpy())
+        dti_w.append(batch["dti_weight"].cpu().numpy())
         labels.append(batch["dti_label"].float().cpu().numpy())
         aff_p.append(out["affinity"].float().cpu().numpy())
         aff_y.append(batch["affinity_label"].float().cpu().numpy())
@@ -215,16 +217,18 @@ def evaluate(
     affinity_pred = np.concatenate(aff_p)
     affinity_weight = np.concatenate(aff_w)
     measured = affinity_weight > 0
+    known = np.concatenate(dti_w) > 0
     metrics = compute_metrics(
-        y,
-        score,
+        y[known],
+        score[known],
         affinity_true[measured],
         affinity_pred[measured],
     )
     arrays = {
         "pair_id": np.array(pair_ids),
         "source": np.array(sources),
-        "dti_label": y,
+        "dti_label": np.where(known, y, -1),
+        "dti_weight": known.astype(int),
         "dti_logit": score,
         "dti_prob": 1.0 / (1.0 + np.exp(-np.clip(score, -80.0, 80.0))),
         "affinity_label": affinity_true,
@@ -238,12 +242,13 @@ def save_predictions(out_dir: Path, stem: str, arrays: dict[str, np.ndarray]) ->
     np.savez_compressed(out_dir / f"{stem}.npz", **arrays)
     with (out_dir / f"{stem}.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["pair_id", "source", "dti_label", "dti_prob", "affinity_label", "affinity_pred", "dta_weight"])
+        writer.writerow(["pair_id", "source", "dti_label", "dti_weight", "dti_prob", "affinity_label", "affinity_pred", "dta_weight"])
         for i in range(len(arrays["dti_label"])):
             writer.writerow([
                 arrays["pair_id"][i],
                 arrays["source"][i],
                 float(arrays["dti_label"][i]),
+                int(arrays["dti_weight"][i]),
                 float(arrays["dti_prob"][i]),
                 float(arrays["affinity_label"][i]),
                 float(arrays["affinity_pred"][i]),
@@ -398,7 +403,9 @@ def train() -> None:
         for batch in train_loader:
             batch = move_batch(batch, device)
             out = model(batch["input_ids"], batch["attention_mask"], batch["condition"])
-            bce = F.binary_cross_entropy_with_logits(out["dti_logit"].float(), batch["dti_label"].float())
+            dti_weight = batch["dti_weight"]
+            raw_bce = F.binary_cross_entropy_with_logits(out["dti_logit"].float(), batch["dti_label"].float(), reduction="none")
+            bce = (raw_bce * dti_weight).sum() / dti_weight.sum().clamp_min(1)
             dta_values = F.smooth_l1_loss(
                 out["affinity"].float(),
                 batch["affinity_label"].float(),

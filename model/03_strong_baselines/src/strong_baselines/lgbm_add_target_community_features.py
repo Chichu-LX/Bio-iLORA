@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
 import json
 import math
 import sqlite3
 from collections import Counter
 from pathlib import Path
+
+from .dti_utils import read_jsonl
 
 import lightgbm as lgb
 import numpy as np
@@ -24,12 +25,6 @@ def stable_hash(text: str) -> int:
 
 def split_bucket(drug: str, target: str) -> int:
     return stable_hash(drug + "|" + target) % 10
-
-
-def read_jsonl(path: Path):
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        for line in fh:
-            yield json.loads(line)
 
 
 def collect_target_ids(project: Path, train_rel: str, valid_rel: str):

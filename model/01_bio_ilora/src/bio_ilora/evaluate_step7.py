@@ -433,6 +433,7 @@ def evaluate(args) -> Dict:
 
     labels: List[int] = []
     probs: List[float] = []
+    dti_weights: List[int] = []
     dta_true_all: List[float] = []
     dta_pred_all: List[float] = []
     dta_weight_all: List[float] = []
@@ -465,6 +466,7 @@ def evaluate(args) -> Dict:
             dta = out["dta_pred"].detach().cpu()
             y = batch["dti_label"].detach().cpu()
             yt = batch["dta_label"].detach().cpu()
+            supervised = batch["dti_weight"].detach().cpu().tolist()
             dta_weight = batch["dta_weight"].detach().cpu()
             aux_batch = {}
             for name in aux_values:
@@ -492,7 +494,8 @@ def evaluate(args) -> Dict:
                     dta_weight.tolist(),
                 )
             ):
-                lab = int(yi >= 0.5)
+                dti_weights.append(int(supervised[row_i]))
+                lab = int(yi >= 0.5) if supervised[row_i] else -1
                 labels.append(lab)
                 probs.append(float(pi))
                 source_all.append(str(meta["source"][row_i]))
@@ -510,6 +513,7 @@ def evaluate(args) -> Dict:
                         "drug_id": meta["drug_id"][row_i],
                         "target_id": meta["target_id"][row_i],
                         "dti_label": lab,
+                        "dti_weight": dti_weights[-1],
                         "dti_probability": float(pi),
                         "dta_label": float(ti),
                         "dta_prediction": float(pred),
@@ -534,6 +538,9 @@ def evaluate(args) -> Dict:
                 break
     if not labels:
         raise RuntimeError("evaluation dataset produced no samples")
+    all_labels, all_probs = labels, probs
+    labels = [y for y, w in zip(all_labels, dti_weights) if w]
+    probs = [p for p, w in zip(all_probs, dti_weights) if w]
     cls = classification_at_threshold(labels, probs, args.threshold)
     best_cls = best_f1_threshold(labels, probs)
     dta_metrics = regression_metrics(dta_true_measured, dta_pred_measured)
@@ -554,7 +561,9 @@ def evaluate(args) -> Dict:
             if args.dta_norm_path
             else None
         ),
-        "num_samples": len(labels),
+        "num_samples": len(all_labels),
+        "num_dti_samples": len(labels),
+        "num_dti_unknown": len(all_labels) - len(labels),
         "num_positive": sum(labels),
         "num_negative": len(labels) - sum(labels),
         "elapsed_sec": round(time.time() - start, 2),
@@ -571,7 +580,7 @@ def evaluate(args) -> Dict:
                 probs,
                 n_bins=args.calibration_bins,
             ),
-        },
+        } if labels else None,
         "dta_measured": dta_metrics,
         "note": "Quick sample evaluation on pair graph artifacts. It is not a strict held-out benchmark unless the selected shard was excluded from training.",
     }
@@ -596,6 +605,7 @@ def evaluate(args) -> Dict:
                     "drug_id",
                     "target_id",
                     "dti_label",
+                    "dti_weight",
                     "dti_probability",
                     "dta_label",
                     "dta_prediction",
@@ -627,6 +637,7 @@ def evaluate(args) -> Dict:
                 affinity_rule=np.array([r["affinity_rule"] for r in pred_rows], dtype=str),
                 drug_id=np.array([r["drug_id"] for r in pred_rows], dtype=str),
                 target_id=np.array([r["target_id"] for r in pred_rows], dtype=str),
+                dti_weight=np.array(dti_weights, dtype=np.int8),
                 dti_label=np.array([r["dti_label"] for r in pred_rows], dtype=np.int8),
                 dti_probability=np.array([r["dti_probability"] for r in pred_rows], dtype=np.float32),
                 dta_label=np.array([r["dta_label"] for r in pred_rows], dtype=np.float32),
@@ -657,8 +668,9 @@ def evaluate(args) -> Dict:
             emb_path,
             z_dp=z.astype(np.float32),
             h_graph=h.astype(np.float32),
-            dti_label=np.array(labels, dtype=np.int8),
-            dti_probability=np.array(probs, dtype=np.float32),
+            dti_weight=np.array(dti_weights, dtype=np.int8),
+            dti_label=np.array(all_labels, dtype=np.int8),
+            dti_probability=np.array(all_probs, dtype=np.float32),
             dta_label=np.array(dta_true_all, dtype=np.float32),
             dta_prediction=np.array(dta_pred_all, dtype=np.float32),
             dta_weight=np.array(dta_weight_all, dtype=np.float32),

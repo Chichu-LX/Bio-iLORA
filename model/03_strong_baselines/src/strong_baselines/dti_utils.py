@@ -11,24 +11,24 @@ from pathlib import Path
 import numpy as np
 from sklearn.metrics import average_precision_score, roc_auc_score
 
-MEASURED_DTA_RULES = {
-    "pAffinity_median",
-    "pdbbind_positive_pAffinity",
-    "Kd_nM_to_pAffinity",
-    "kiba_positive_score",
-    "kiba_measured_score",
-    "csar_neg_log10_k",
-}
+def known_dti(row: dict) -> bool:
+    return row.get("dti_label") not in (None, "") and float(row.get("dti_weight", 1)) > 0
+
+
+def read_jsonl(path: Path):
+    """Classification controls only consume rows with ground truth."""
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        for line in fh:
+            row = json.loads(line)
+            if known_dti(row):
+                yield row
 
 
 def infer_dti(raw_label, affinity: float, affinity_rule: str = "") -> int:
     if not math.isfinite(float(affinity)):
         raise ValueError(f"affinity must be finite, got {affinity!r}")
     if raw_label is None or raw_label == "":
-        return int(
-            affinity_rule in MEASURED_DTA_RULES
-            or float(affinity) != 0.0
-        )
+        raise ValueError("missing dti_label, filter with known_dti before classification")
     numeric = float(raw_label)
     if not math.isfinite(numeric) or numeric not in {0.0, 1.0}:
         raise ValueError(f"dti_label must be binary, got {raw_label!r}")
@@ -51,6 +51,8 @@ def read_pair_rows(path: Path, max_rows: int = 0):
             if max_rows and n > max_rows:
                 break
             row = json.loads(line)
+            if not known_dti(row):
+                continue
             aff = float(row.get("affinity_label") or 0.0)
             rows.append(
                 (

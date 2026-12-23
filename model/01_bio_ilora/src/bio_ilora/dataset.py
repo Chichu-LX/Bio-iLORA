@@ -391,6 +391,7 @@ class SyntheticCommunityDataset(Dataset):
             "affinity_type_id": idx % 2,
             "affinity_rule_id": 0 if dti else 1,
             "dti_label": torch.tensor(dti, dtype=torch.float32),
+            "dti_weight": torch.tensor(1.0),
             "dta_label": dta,
             "dta_weight": torch.tensor(1.0 if dti else 0.0, dtype=torch.float32),
         }
@@ -567,28 +568,21 @@ def _norm(value: float, scale: float) -> float:
     return float(max(0.0, min(value / scale, 1.0)))
 
 
-def infer_dti_label(
-    raw_label,
-    affinity_label: float,
-    affinity_rule: str = "",
-) -> float:
-    """Infer DTI label without turning affinity-positive DTA rows into negatives.
+def infer_dti_label(raw_label) -> float | None:
+    """Missing binary evidence stays unknown, even for measured affinities."""
+    if raw_label in (None, ""):
+        return None
+    value = float(raw_label)
+    if value not in (0.0, 1.0):
+        raise ValueError(f"dti_label must be binary, got {raw_label!r}")
+    return value
 
-    Some BindingDB/PDBbind rows carry a usable affinity but no explicit binary
-    DTI label. In this project definition, explicit DTI negatives have affinity
-    forced to 0; therefore affinity-positive rows are interaction positives for
-    the DTI head unless the source explicitly marks them as negative.
-    """
-    if raw_label is None or raw_label == "":
-        if affinity_rule in MEASURED_DTA_SUPERVISION_RULES:
-            return 1.0
-        return 1.0 if float(affinity_label or 0.0) != 0.0 else 0.0
-    try:
-        return 1.0 if float(raw_label) >= 0.5 else 0.0
-    except (TypeError, ValueError):
-        if affinity_rule in MEASURED_DTA_SUPERVISION_RULES:
-            return 1.0
-        return 1.0 if float(affinity_label or 0.0) != 0.0 else 0.0
+
+def supervision_mask(row: Dict, name: str, available: bool) -> float:
+    weight = float(row.get(name, available))
+    if weight not in (0.0, 1.0) or (weight and not available):
+        raise ValueError(f"Invalid {name} for available={available}: {weight!r}")
+    return weight
 
 
 def _validated_truncated_edges(
@@ -828,20 +822,14 @@ def pair_graph_to_sample(
     raw_dta = float(row.get("affinity_label", 0.0) or 0.0)
     if not math.isfinite(raw_dta):
         raise ValueError(f"affinity_label must be finite, got {raw_dta!r}")
-    explicit_rule = next(
-        (
-            str(row.get(key, "") or "").strip()
-            for key in (
-                "affinity_rule",
-                "label_construction_rule",
-                "affinity_label_rule",
-            )
-            if str(row.get(key, "") or "").strip()
-        ),
-        "",
-    )
-    dti = infer_dti_label(row.get("dti_label"), raw_dta, explicit_rule)
+    label = infer_dti_label(row.get("dti_label"))
+    dti = 0.0 if label is None else label
     rule_name = resolve_affinity_rule(row, dti, raw_dta)
+    measured = (
+        rule_name in MEASURED_DTA_SUPERVISION_RULES
+        and row.get("affinity_type") != "dti_binary_no_affinity"
+        and row.get("affinity_label") not in (None, "")
+    )
     dta = raw_dta
     # Per-source DTA normalization (z-score)
     ns = dta_norm.get(str(row.get("source", "")).lower(), {})
@@ -872,9 +860,10 @@ def pair_graph_to_sample(
         "affinity_type_id": affinity_type_id(row.get("affinity_type", "")),
         "affinity_rule_id": affinity_rule_id(rule_name),
         "dti_label": torch.tensor(dti, dtype=torch.float32),
+        "dti_weight": torch.tensor(supervision_mask(row, "dti_weight", label is not None)),
         "dta_label": torch.tensor(dta, dtype=torch.float32),
         "dta_weight": torch.tensor(
-            1.0 if rule_name in MEASURED_DTA_SUPERVISION_RULES else 0.0,
+            supervision_mask(row, "dta_weight", measured),
             dtype=torch.float32,
         ),
     }
@@ -920,6 +909,7 @@ def collate_community_batch(samples: List[Dict]) -> Dict[str, torch.Tensor]:
         "affinity_type_id": torch.tensor([s["affinity_type_id"] for s in samples], dtype=torch.long),
         "affinity_rule_id": torch.tensor([s["affinity_rule_id"] for s in samples], dtype=torch.long),
         "dti_label": torch.stack([s["dti_label"] for s in samples]),
+        "dti_weight": torch.stack([s["dti_weight"] for s in samples]),
         "dta_label": torch.stack([s["dta_label"] for s in samples]),
         "dta_weight": torch.stack([s["dta_weight"] for s in samples]),
         "unified_pair_id": [str(s.get("unified_pair_id", "")) for s in samples],

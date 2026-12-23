@@ -131,7 +131,7 @@ def test_affinity_rule_and_raw_dti_label_are_not_overwritten_by_normalization() 
         row,
         dta_norm={"bindingdb": {"mean": 10.0, "std": 2.0}},
     )
-    assert sample["dti_label"].item() == 1.0
+    assert sample["dti_weight"].item() == 0.0
     assert sample["dta_label"].item() == pytest.approx(-2.0)
     assert sample["affinity_rule_id"] == AFFINITY_RULE_MAP["pAffinity_median"]
 
@@ -169,7 +169,7 @@ def test_affinity_rule_and_raw_dti_label_are_not_overwritten_by_normalization() 
             "affinity_rule": "pAffinity_median",
         }
     )
-    assert measured_zero["dti_label"].item() == 1.0
+    assert measured_zero["dti_weight"].item() == 0.0
     assert measured_zero["dta_weight"].item() == 1.0
 
     unknown_zero = pair_graph_to_sample(

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
 import json
 from pathlib import Path
+
+from .dti_utils import read_jsonl
 
 import numpy as np
 import torch
@@ -14,12 +15,6 @@ from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from .pair_memory_lgbm import infer_dti
-
-
-def read_jsonl(path: Path):
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        for line in fh:
-            yield json.loads(line)
 
 
 def bucket(text: str, modulo: int) -> int:

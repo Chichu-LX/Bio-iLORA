@@ -8,12 +8,13 @@ existing multi-scale community edge summaries.
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
 import json
 import math
 from collections import defaultdict
 from pathlib import Path
+
+from .dti_utils import read_jsonl, infer_dti
 
 import lightgbm as lgb
 import numpy as np
@@ -22,21 +23,6 @@ from sklearn.metrics import average_precision_score, mean_absolute_error, mean_s
 
 def stable_hash(text: str, modulo: int) -> int:
     return int(hashlib.md5(str(text).encode("utf-8")).hexdigest(), 16) % modulo
-
-
-def infer_dti(raw_label, affinity: float) -> int:
-    if raw_label is None or raw_label == "":
-        return int(float(affinity or 0.0) > 0.0)
-    try:
-        return int(float(raw_label) >= 0.5)
-    except Exception:
-        return int(float(affinity or 0.0) > 0.0)
-
-
-def read_jsonl(path: Path):
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        for line in fh:
-            yield json.loads(line)
 
 
 class Running:

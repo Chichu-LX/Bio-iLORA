@@ -87,6 +87,7 @@ class PairExample:
     text: str
     condition: list[float]
     dti_label: float
+    dti_weight: float
     affinity_label: float
     dta_weight: float
     pair_id: str
@@ -120,13 +121,10 @@ def load_pair_examples(
             affinity_rule = str(row.get("affinity_rule") or "").strip()
             affinity_type = str(row.get("affinity_type") or "").strip()
             raw_dti = row.get("dti_label")
-            if raw_dti is None or raw_dti == "":
-                dti_label = float(
-                    affinity_rule in MEASURED_DTA_RULES
-                    or affinity_label != 0.0
-                )
-            else:
-                dti_label = float(raw_dti)
+            known = raw_dti not in (None, "") and float(row.get("dti_weight", 1)) > 0
+            if balance_dti and not known:
+                continue
+            dti_label = float(raw_dti) if known else 0.0
             if not math.isfinite(dti_label) or dti_label not in {0.0, 1.0}:
                 raise ValueError(f"DTI label must be binary, got {dti_label!r}")
             if not math.isfinite(affinity_label):
@@ -136,6 +134,8 @@ def load_pair_examples(
             dta_weight = float(
                 affinity_rule in MEASURED_DTA_RULES
                 and affinity_type != "dti_binary_no_affinity"
+                and row.get("affinity_label") not in (None, "")
+                and float(row.get("dta_weight", 1)) > 0
             )
             group = int(dti_label) if balance_dti else 0
             bucket = (positives if group else negatives) if balance_dti else examples
@@ -149,6 +149,7 @@ def load_pair_examples(
                 text=prompt_from_row(row),
                 condition=condition_vector(row),
                 dti_label=dti_label,
+                dti_weight=float(known),
                 affinity_label=affinity_label,
                 dta_weight=dta_weight,
                 pair_id=str(row.get("unified_pair_id") or ""),
@@ -198,6 +199,7 @@ class PairPromptDataset(Dataset):
             "input_ids": toks["input_ids"],
             "attention_mask": toks["attention_mask"],
             "condition": torch.tensor(ex.condition, dtype=torch.float32),
+            "dti_weight": torch.tensor(ex.dti_weight, dtype=torch.float32),
             "dti_label": torch.tensor(ex.dti_label, dtype=torch.float32),
             "affinity_label": torch.tensor(ex.affinity_label, dtype=torch.float32),
             "dta_weight": torch.tensor(ex.dta_weight, dtype=torch.float32),
@@ -219,6 +221,7 @@ class Collator:
         return {
             **padded,
             "condition": torch.stack([r["condition"] for r in rows]),
+            "dti_weight": torch.stack([r["dti_weight"] for r in rows]),
             "dti_label": torch.stack([r["dti_label"] for r in rows]),
             "affinity_label": torch.stack([r["affinity_label"] for r in rows]),
             "dta_weight": torch.stack([r["dta_weight"] for r in rows]),

@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
 import json
 import math
 from collections import defaultdict
 from pathlib import Path
+
+from .dti_utils import read_jsonl
 
 import numpy as np
 from sklearn.feature_extraction import FeatureHasher
@@ -15,12 +16,6 @@ from sklearn.linear_model import SGDClassifier
 from sklearn.metrics import average_precision_score, roc_auc_score
 
 from .pair_memory_lgbm import Running, edge_stats, infer_dti
-
-
-def read_jsonl(path: Path):
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        for line in fh:
-            yield json.loads(line)
 
 
 def stable_bucket(value: str, n: int) -> str:

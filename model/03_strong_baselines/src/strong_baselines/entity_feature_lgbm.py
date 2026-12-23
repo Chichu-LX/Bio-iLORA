@@ -10,6 +10,8 @@ import sqlite3
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .dti_utils import read_jsonl
+
 import lightgbm as lgb
 import numpy as np
 from sklearn.metrics import average_precision_score, mean_absolute_error, mean_squared_error, roc_auc_score
@@ -37,12 +39,6 @@ PROTEIN_DIM = 1 + len(AA) + len(RES_GROUPS) + 13 + 10 * 4 + 8
 
 def stable_hash(text: str, modulo: int) -> int:
     return int(hashlib.md5(str(text).encode("utf-8")).hexdigest(), 16) % modulo
-
-
-def read_jsonl(path: Path):
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        for line in fh:
-            yield json.loads(line)
 
 
 def finite(value) -> float:

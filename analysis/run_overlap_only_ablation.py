@@ -382,6 +382,7 @@ def dti_overlap_rows(indexes: dict[str, dict[str, set[Any]]]) -> list[dict[str, 
             "uncovered_no_seen_drug_or_target": ~drug_seen & ~target_seen,
         }
         for subset, mask in masks.items():
+            mask = mask & (data.get("dti_weight", labels >= 0) > 0)
             if int(mask.sum()) == 0:
                 metric = {"n": 0}
             else:

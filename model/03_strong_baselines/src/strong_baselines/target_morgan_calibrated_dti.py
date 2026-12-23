@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
 import json
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
+
+from .dti_utils import read_jsonl
 
 import lightgbm as lgb
 import numpy as np
@@ -15,12 +16,6 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 
 from .pair_memory_lgbm import infer_dti
 from .target_morgan_knn_dti import bits_to_int, load_drug_fps_from_jsonl, max_sim
-
-
-def read_jsonl(path: Path):
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        for line in fh:
-            yield json.loads(line)
 
 
 def stable_hash(text: str) -> int:

@@ -102,6 +102,15 @@ def effective_dta_weight(batch: dict[str, torch.Tensor], negative_weight: float)
     )
 
 
+def masked_mean(values: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+    """DDP averages gradients, so each rank contributes world_size / total_weight."""
+    count = weights.sum().detach()
+    if is_dist():
+        dist.all_reduce(count)
+    scale = dist.get_world_size() if is_dist() else 1
+    return (values * weights).sum() * scale / torch.where(count > 0, count, torch.ones_like(count))
+
+
 def dta_loss_values(pred: torch.Tensor, target: torch.Tensor, loss_type: str, huber_beta: float) -> torch.Tensor:
     if loss_type == "huber":
         return torch.nn.functional.smooth_l1_loss(pred, target, reduction="none", beta=huber_beta)
@@ -149,7 +158,7 @@ def train_smoke(args) -> None:
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, collate_fn=collate_community_batch)
     model = CommunityTransformerFusion(cfg).to(device)
     optim = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
-    bce = nn.BCEWithLogitsLoss()
+    bce = nn.BCEWithLogitsLoss(reduction="none")
 
     history = []
     for epoch in range(1, args.epochs + 1):
@@ -158,9 +167,9 @@ def train_smoke(args) -> None:
         for batch in train_loader:
             batch = to_device(batch, device)
             out = model(batch)
-            loss_dti = bce(out["dti_logits"], batch["dti_label"])
+            loss_dti = masked_mean(bce(out["dti_logits"], batch["dti_label"]), batch["dti_weight"])
             weight = effective_dta_weight(batch, args.dta_negative_weight)
-            loss_dta = (dta_loss_values(out["dta_pred"], batch["dta_label"], args.dta_loss, args.dta_huber_beta) * weight).sum() / weight.sum().clamp_min(1.0)
+            loss_dta = masked_mean(dta_loss_values(out["dta_pred"], batch["dta_label"], args.dta_loss, args.dta_huber_beta), weight)
             loss_latent = latent_regularization(out, args.latent_poisson_weight, args.latent_laplace_weight, args.latent_density_weight)
             loss = args.lambda_dti * loss_dti + args.lambda_dta * loss_dta + args.lambda_latent * loss_latent
             optim.zero_grad()
@@ -176,9 +185,9 @@ def train_smoke(args) -> None:
             for batch in val_loader:
                 batch = to_device(batch, device)
                 out = model(batch)
-                loss_dti = bce(out["dti_logits"], batch["dti_label"])
+                loss_dti = masked_mean(bce(out["dti_logits"], batch["dti_label"]), batch["dti_weight"])
                 weight = effective_dta_weight(batch, args.dta_negative_weight)
-                loss_dta = (dta_loss_values(out["dta_pred"], batch["dta_label"], args.dta_loss, args.dta_huber_beta) * weight).sum() / weight.sum().clamp_min(1.0)
+                loss_dta = masked_mean(dta_loss_values(out["dta_pred"], batch["dta_label"], args.dta_loss, args.dta_huber_beta), weight)
                 loss_latent = latent_regularization(out, args.latent_poisson_weight, args.latent_laplace_weight, args.latent_density_weight)
                 val_total += float((args.lambda_dti * loss_dti + args.lambda_dta * loss_dta + args.lambda_latent * loss_latent).item())
         row = {"epoch": epoch, "train_loss": total / max(len(train_loader), 1), "val_loss": val_total / max(len(val_loader), 1)}
@@ -397,7 +406,7 @@ def train_real(args) -> None:
             )
         cleanup_distributed()
         return
-    bce = nn.BCEWithLogitsLoss()
+    bce = nn.BCEWithLogitsLoss(reduction="none")
     out_dir = resolve_project_path(project_dir, args.output_dir)
     start = time.time()
     model.train()
@@ -418,9 +427,9 @@ def train_real(args) -> None:
         batch = to_device(batch, device)
         samples_seen_since_resume += int(batch["dti_label"].numel())
         out = model(batch)
-        loss_dti = bce(out["dti_logits"], batch["dti_label"])
+        loss_dti = masked_mean(bce(out["dti_logits"], batch["dti_label"]), batch["dti_weight"])
         weight = effective_dta_weight(batch, args.dta_negative_weight)
-        loss_dta = (dta_loss_values(out["dta_pred"], batch["dta_label"], args.dta_loss, args.dta_huber_beta) * weight).sum() / weight.sum().clamp_min(1.0)
+        loss_dta = masked_mean(dta_loss_values(out["dta_pred"], batch["dta_label"], args.dta_loss, args.dta_huber_beta), weight)
         loss_latent = latent_regularization(out, args.latent_poisson_weight, args.latent_laplace_weight, args.latent_density_weight)
         loss = args.lambda_dti * loss_dti + args.lambda_dta * loss_dta + args.lambda_latent * loss_latent
         if not torch.isfinite(loss):

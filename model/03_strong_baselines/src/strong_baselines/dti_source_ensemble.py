@@ -15,7 +15,7 @@ import numpy as np
 from scipy.stats import rankdata
 from sklearn.metrics import average_precision_score, roc_auc_score
 
-from .pair_memory_lgbm import infer_dti
+from .dti_utils import infer_dti, known_dti
 
 
 def read_valid_meta(path: Path):
@@ -23,6 +23,8 @@ def read_valid_meta(path: Path):
     with gzip.open(path, "rt", encoding="utf-8") as fh:
         for line in fh:
             row = json.loads(line)
+            if not known_dti(row):
+                continue
             aff = float(row.get("affinity_label") or 0.0)
             labels.append(infer_dti(row.get("dti_label"), aff))
             sources.append(str(row.get("source", "")))

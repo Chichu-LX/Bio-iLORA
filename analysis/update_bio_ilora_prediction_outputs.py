@@ -144,7 +144,9 @@ def svg_scatter(path: Path, title: str, points: list[tuple[float, float, str]]) 
 
 def update_exp09() -> None:
     pred = load_pred("predictions_unified_valid.npz")
-    metrics, bins, risk = calibration(pred["dti_label"], pred["dti_probability"], pred.get("source"))
+    known = pred.get("dti_weight", pred["dti_label"] >= 0) > 0
+    metrics, bins, risk = calibration(pred["dti_label"][known], pred["dti_probability"][known],
+                                      pred["source"][known] if "source" in pred else None)
     exp = EXP / "09_calibration_uncertainty"
     write_csv(exp / "tables/bio_ilora_calibration_metrics.csv", [metrics])
     write_csv(exp / "tables/bio_ilora_calibration_bins.csv", bins)

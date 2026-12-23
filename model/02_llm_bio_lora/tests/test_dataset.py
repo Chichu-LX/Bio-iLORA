@@ -45,7 +45,7 @@ def test_dta_supervision_uses_affinity_provenance(tmp_path) -> None:
     assert examples["binary-positive"].dta_weight == 0.0
 
 
-def test_missing_dti_label_is_inferred_from_explicit_measurement(tmp_path) -> None:
+def test_missing_dti_label_is_masked_for_explicit_measurement(tmp_path) -> None:
     path = _write_rows(
         tmp_path,
         [
@@ -59,7 +59,7 @@ def test_missing_dti_label_is_inferred_from_explicit_measurement(tmp_path) -> No
         ],
     )
     example = load_pair_examples(path)[0]
-    assert example.dti_label == 1.0
+    assert example.dti_weight == 0.0
     assert example.dta_weight == 1.0
 
 

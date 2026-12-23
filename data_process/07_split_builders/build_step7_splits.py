@@ -49,7 +49,7 @@ def update_stats(stats: Dict, split: str, row: Dict) -> None:
     rule = str(row.get("affinity_rule") or "").strip()
     affinity_type = str(row.get("affinity_type") or "").strip()
     if raw_dti is None or raw_dti == "":
-        dti = int(rule in MEASURED_DTA_RULES or affinity != 0.0)
+        dti = None
     else:
         numeric_dti = float(raw_dti)
         if not math.isfinite(numeric_dti) or numeric_dti not in {0.0, 1.0}:
@@ -59,10 +59,13 @@ def update_stats(stats: Dict, split: str, row: Dict) -> None:
     has_dta_supervision = (
         rule in MEASURED_DTA_RULES
         and affinity_type != "dti_binary_no_affinity"
+        and row.get("affinity_label") not in (None, "")
+        and float(row.get("dta_weight", 1)) > 0
     )
     stats[split]["rows"] += 1
-    stats[split]["dti_positive"] += dti
-    stats[split]["dti_negative"] += 1 - dti
+    if dti is not None and float(row.get("dti_weight", 1)) > 0:
+        stats[split]["dti_positive"] += dti
+        stats[split]["dti_negative"] += 1 - dti
     stats[split]["source_counts"][source] += 1
     if not has_dta_supervision:
         stats[split]["dta_unmeasured_rows"] += 1
@@ -80,11 +83,13 @@ def finalize_stats(stats: Dict) -> Dict:
     for split, s in stats.items():
         rows = s["rows"]
         dta_n = s["dta_measured_rows"]
+        known = s["dti_positive"] + s["dti_negative"]
         out[split] = {
             "rows": rows,
             "dti_positive": s["dti_positive"],
             "dti_negative": s["dti_negative"],
-            "dti_positive_rate": s["dti_positive"] / max(rows, 1),
+            "dti_unknown": rows - known,
+            "dti_positive_rate": s["dti_positive"] / known if known else None,
             "dta_measured_rows": dta_n,
             "dta_unmeasured_rows": s["dta_unmeasured_rows"],
             "dta_forced_zero_rows": s["dta_forced_zero_rows"],
@@ -118,6 +123,7 @@ def main() -> None:
     info = in_path.stat()
     contract = {
         "schema": PAIR_GRAPH_SCHEMA_VERSION,
+        "supervision": "explicit_dti_v1",
         "path": str(in_path.resolve()),
         "bytes": info.st_size,
         "mtime_ns": info.st_mtime_ns,

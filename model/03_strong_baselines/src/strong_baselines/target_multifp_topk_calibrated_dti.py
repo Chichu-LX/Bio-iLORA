@@ -8,6 +8,8 @@ import math
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .dti_utils import read_jsonl
+
 import lightgbm as lgb
 import numpy as np
 from rdkit import Chem
@@ -21,12 +23,6 @@ from .target_morgan_knn_dti import bits_to_int, tanimoto
 DESC_KEYS = ("mol_wt", "logp", "tpsa", "hbd", "hba", "rotatable_bonds", "rings", "heavy_atoms", "formal_charge")
 SOURCE_KEYS = ("bindingdb", "davis", "kiba", "pdbbind")
 SOURCE_TARGET_REF = "__source_target_ref__"
-
-
-def read_jsonl(path: Path):
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        for line in fh:
-            yield json.loads(line)
 
 
 def split_bucket(drug: str, target: str) -> int:
