@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -50,6 +49,12 @@ def main() -> int:
     ap.add_argument("--chunksize", type=int, default=200000)
     args = ap.parse_args()
 
+    if Chem is None or MurckoScaffold is None:
+        ap.error("RDKit is required for a scaffold split")
+    if args.holdout_buckets < 2 or not 0 <= args.holdout_bucket < args.holdout_buckets:
+        ap.error("invalid holdout bucket or bucket count")
+    if args.chunksize <= 0:
+        ap.error("chunksize must be positive")
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     scaffold_cache: dict[str, str] = {}
@@ -60,14 +65,16 @@ def main() -> int:
     heldout_source_counts: dict[str, int] = {}
 
     usecols = ["unified_pair_id", "source", "drug_id", "smiles"]
-    for chunk in pd.read_csv(args.unified, usecols=usecols, chunksize=args.chunksize):
+    for chunk in pd.read_csv(args.unified, usecols=usecols, chunksize=args.chunksize, dtype=str, keep_default_na=False):
         for rec in chunk.itertuples(index=False):
             rows += 1
             smiles = str(rec.smiles)
             drug_id = str(rec.drug_id)
             scaf = scaffold_cache.get(drug_id)
             if scaf is None:
-                scaf = scaffold_smiles(smiles) or drug_id.split("-", 1)[0]
+                scaf = scaffold_smiles(smiles)
+                if not scaf or not drug_id:
+                    raise ValueError(f"invalid drug ID or SMILES at row {rows}")
                 scaffold_cache[drug_id] = scaf
             scaffold_counts[scaf] = scaffold_counts.get(scaf, 0) + 1
             src = str(rec.source)
@@ -76,6 +83,8 @@ def main() -> int:
                 heldout_pair_ids.append(str(rec.unified_pair_id))
                 heldout_source_counts[src] = heldout_source_counts.get(src, 0) + 1
 
+    if not 0 < len(heldout_pair_ids) < rows:
+        raise ValueError("empty train or held-out split")
     write_ids(out_dir / "heldout_pair_ids.txt", heldout_pair_ids)
     write_ids(out_dir / "train_exclude_pair_ids.txt", heldout_pair_ids)
     write_ids(out_dir / "valid_include_pair_ids.txt", heldout_pair_ids)

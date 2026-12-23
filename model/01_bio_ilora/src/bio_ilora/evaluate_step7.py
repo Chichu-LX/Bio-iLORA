@@ -75,7 +75,18 @@ def spearman(x: List[float], y: List[float]) -> float:
     return pearson(rank_values(x), rank_values(y))
 
 
+def _validate_ranking(labels: List[int], scores: List[float]) -> None:
+    # NaN is unequal to itself, so tie grouping would never advance.
+    if len(labels) != len(scores):
+        raise ValueError("labels and scores must have the same length")
+    if any(y not in (0, 1) for y in labels):
+        raise ValueError("classification labels must be binary")
+    if not all(map(math.isfinite, scores)):
+        raise ValueError("classification scores must be finite")
+
+
 def auroc(labels: List[int], scores: List[float]) -> float:
+    _validate_ranking(labels, scores)
     pos = sum(labels)
     neg = len(labels) - pos
     if pos == 0 or neg == 0:
@@ -96,6 +107,7 @@ def auroc(labels: List[int], scores: List[float]) -> float:
 
 
 def auprc(labels: List[int], scores: List[float]) -> float:
+    _validate_ranking(labels, scores)
     pos = sum(labels)
     if pos == 0:
         return float("nan")
@@ -140,8 +152,10 @@ def calibration_metrics(
         }
     if n_bins <= 0:
         raise ValueError("n_bins must be positive")
+    if any(not 0 <= p <= 1 for p in probabilities):
+        raise ValueError("probabilities must be finite and in [0, 1]")
     clipped = [min(max(float(p), 1e-7), 1.0 - 1e-7) for p in probabilities]
-    brier = sum((p - y) ** 2 for y, p in zip(labels, clipped)) / len(labels)
+    brier = sum((p - y) ** 2 for y, p in zip(labels, probabilities)) / len(labels)
     nll = -sum(
         y * math.log(p) + (1 - y) * math.log(1.0 - p)
         for y, p in zip(labels, clipped)
@@ -153,12 +167,12 @@ def calibration_metrics(
         upper = (bin_idx + 1) / n_bins
         indices = [
             i
-            for i, p in enumerate(clipped)
+            for i, p in enumerate(probabilities)
             if lower <= p < upper or (bin_idx == n_bins - 1 and p == upper)
         ]
         count = len(indices)
         if count:
-            mean_confidence = sum(clipped[i] for i in indices) / count
+            mean_confidence = sum(probabilities[i] for i in indices) / count
             empirical_positive_rate = sum(labels[i] for i in indices) / count
             absolute_gap = abs(mean_confidence - empirical_positive_rate)
             ece += count / len(labels) * absolute_gap
@@ -206,6 +220,7 @@ def classification_at_threshold(labels: List[int], scores: List[float], threshol
 
 
 def best_f1_threshold(labels: List[int], scores: List[float]) -> Dict[str, float]:
+    _validate_ranking(labels, scores)
     if not labels:
         return {"threshold": 0.5, "f1": 0.0, "precision": 0.0, "recall": 0.0, "accuracy": 0.0}
     pos = sum(labels)
@@ -528,6 +543,8 @@ def evaluate(args) -> Dict:
     metrics = {
         "checkpoint": str(ckpt_path),
         "checkpoint_step": ckpt.get("step"),
+        "model_variant": cfg.model_variant,
+        "training_seed": (ckpt.get("training_config") or {}).get("seed"),
         "checkpoint_architecture_version": checkpoint_version,
         "legacy_checkpoint": is_legacy,
         "data_paths": [str(p) for p in paths],
@@ -604,12 +621,12 @@ def evaluate(args) -> Dict:
 
             np.savez_compressed(
                 pred_path,
-                unified_pair_id=np.array([r["unified_pair_id"] for r in pred_rows], dtype=object),
-                source=np.array([r["source"] for r in pred_rows], dtype=object),
-                affinity_type=np.array([r["affinity_type"] for r in pred_rows], dtype=object),
-                affinity_rule=np.array([r["affinity_rule"] for r in pred_rows], dtype=object),
-                drug_id=np.array([r["drug_id"] for r in pred_rows], dtype=object),
-                target_id=np.array([r["target_id"] for r in pred_rows], dtype=object),
+                unified_pair_id=np.array([r["unified_pair_id"] for r in pred_rows], dtype=str),
+                source=np.array([r["source"] for r in pred_rows], dtype=str),
+                affinity_type=np.array([r["affinity_type"] for r in pred_rows], dtype=str),
+                affinity_rule=np.array([r["affinity_rule"] for r in pred_rows], dtype=str),
+                drug_id=np.array([r["drug_id"] for r in pred_rows], dtype=str),
+                target_id=np.array([r["target_id"] for r in pred_rows], dtype=str),
                 dti_label=np.array([r["dti_label"] for r in pred_rows], dtype=np.int8),
                 dti_probability=np.array([r["dti_probability"] for r in pred_rows], dtype=np.float32),
                 dta_label=np.array([r["dta_label"] for r in pred_rows], dtype=np.float32),
@@ -645,7 +662,7 @@ def evaluate(args) -> Dict:
             dta_label=np.array(dta_true_all, dtype=np.float32),
             dta_prediction=np.array(dta_pred_all, dtype=np.float32),
             dta_weight=np.array(dta_weight_all, dtype=np.float32),
-            source=np.array(source_all, dtype=object),
+            source=np.array(source_all, dtype=str),
         )
         metrics["embeddings_output"] = str(emb_path)
     return metrics

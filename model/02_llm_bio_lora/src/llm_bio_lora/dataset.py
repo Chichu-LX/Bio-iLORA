@@ -104,6 +104,13 @@ def load_pair_examples(
     negatives: list[PairExample] = []
     examples: list[PairExample] = []
 
+    if max_examples is not None and max_examples < 0:
+        raise ValueError("max_examples must be nonnegative")
+    # Reservoir sampling bounds retained prompts even on a multi-million-row split.
+    capacity = max_examples
+    if balance_dti and capacity is not None:
+        capacity //= 2
+    seen = [0, 0]
     with open_text(path) as handle:
         for line in handle:
             if not line.strip():
@@ -130,6 +137,14 @@ def load_pair_examples(
                 affinity_rule in MEASURED_DTA_RULES
                 and affinity_type != "dti_binary_no_affinity"
             )
+            group = int(dti_label) if balance_dti else 0
+            bucket = (positives if group else negatives) if balance_dti else examples
+            seen[group] += 1
+            index = len(bucket)
+            if capacity is not None and index >= capacity:
+                index = rng.randrange(seen[group])
+                if index >= capacity:
+                    continue
             ex = PairExample(
                 text=prompt_from_row(row),
                 condition=condition_vector(row),
@@ -139,10 +154,10 @@ def load_pair_examples(
                 pair_id=str(row.get("unified_pair_id") or ""),
                 source=str(row.get("source") or ""),
             )
-            if balance_dti:
-                (positives if ex.dti_label >= 0.5 else negatives).append(ex)
+            if index == len(bucket):
+                bucket.append(ex)
             else:
-                examples.append(ex)
+                bucket[index] = ex
 
     if balance_dti:
         if max_examples is None:
@@ -156,12 +171,8 @@ def load_pair_examples(
         rng.shuffle(positives)
         rng.shuffle(negatives)
         examples = positives[:n_each] + negatives[:n_each]
-    elif max_examples is not None and len(examples) > max_examples:
-        examples = rng.sample(examples, max_examples)
 
     rng.shuffle(examples)
-    if max_examples is not None:
-        examples = examples[:max_examples]
     return examples
 
 

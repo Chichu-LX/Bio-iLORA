@@ -115,7 +115,22 @@ def main() -> None:
     train_path = out_dir / "unified_train.jsonl.gz"
     valid_path = out_dir / "unified_valid.jsonl.gz"
     stats_path = out_dir / "split_stats.json"
-    if train_path.exists() and valid_path.exists() and not args.overwrite:
+    info = in_path.stat()
+    contract = {
+        "schema": PAIR_GRAPH_SCHEMA_VERSION,
+        "path": str(in_path.resolve()),
+        "bytes": info.st_size,
+        "mtime_ns": info.st_mtime_ns,
+        "seed": args.seed,
+        "valid_fraction": args.valid_fraction,
+    }
+    files = (train_path, valid_path, stats_path)
+    if not args.overwrite and any(p.exists() for p in files):
+        if not all(p.is_file() for p in files):
+            parser.error("incomplete split outputs, rebuild with --overwrite")
+        previous = json.loads(stats_path.read_text(encoding="utf-8"))
+        if previous.get("contract") != contract:
+            parser.error("split inputs or options changed, rebuild with --overwrite")
         print(json.dumps({"status": "exists", "train": str(train_path), "valid": str(valid_path)}, ensure_ascii=False))
         return
 
@@ -143,6 +158,7 @@ def main() -> None:
                 update_stats(stats, split, row)
         if stats["train"]["rows"] == 0 or stats["valid"]["rows"] == 0:
             raise RuntimeError("deterministic split produced an empty train or valid set")
+        stats_path.unlink(missing_ok=True)  # The manifest is the completion marker.
         train_tmp.replace(train_path)
         valid_tmp.replace(valid_path)
     finally:
@@ -150,6 +166,7 @@ def main() -> None:
         valid_tmp.unlink(missing_ok=True)
 
     final = {
+        "contract": contract,
         "input": str(in_path),
         "seed": args.seed,
         "valid_fraction": args.valid_fraction,
@@ -157,7 +174,9 @@ def main() -> None:
         "stats": finalize_stats(stats),
         "note": "Deterministic hash split by pair id. External CSAR/Yamanishi test sets are built separately.",
     }
-    stats_path.write_text(json.dumps(final, indent=2, ensure_ascii=False), encoding="utf-8")
+    manifest = stats_path.with_suffix(".json.tmp")
+    manifest.write_text(json.dumps(final, indent=2, ensure_ascii=False), encoding="utf-8")
+    manifest.replace(stats_path)
     print(json.dumps(final, indent=2, ensure_ascii=False), flush=True)
 
 

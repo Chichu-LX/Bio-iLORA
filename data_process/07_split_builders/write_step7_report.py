@@ -40,29 +40,27 @@ def main() -> None:
         "",
         "## Metrics",
         "",
-        "| Split | N | Pos | Neg | AUROC | AUPRC | Acc@0.5 | F1@0.5 | Best F1 | Best Thr | DTA RMSE(m) | DTA MAE(m) | Pearson(m) | Spearman(m) | CI(m) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Split | N | Pos | Neg | AUROC | AUPRC | Threshold | Acc | F1 | Oracle F1 | Oracle Thr | DTA subset | RMSE | MAE | Pearson | Spearman | CI |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name, path in evals.items():
         if not path.exists():
-            continue
+            raise FileNotFoundError(path)
         m = load(path)
         dti = m.get("dti", {})
         best = dti.get("best_f1_threshold", {})
-        dta = (
-            m.get("dta_measured")
-            or m.get("dta_positive_only")
-            or m.get("dta_all")
-            or {}
-        )
+        subset = next((k for k in ("dta_measured", "dta_positive_only", "dta_all") if k in m), "missing")
+        dta = m.get(subset) or {}
         lines.append(
-            "| {name} | {n} | {pos} | {neg} | {auroc} | {auprc} | {acc} | {f1} | {best_f1} | {best_thr} | {rmse} | {mae} | {pearson} | {spearman} | {ci} |".format(
+            "| {name} | {n} | {pos} | {neg} | {auroc} | {auprc} | {threshold} | {acc} | {f1} | {best_f1} | {best_thr} | {subset} | {rmse} | {mae} | {pearson} | {spearman} | {ci} |".format(
                 name=name,
                 n=m.get("num_samples"),
                 pos=m.get("num_positive"),
                 neg=m.get("num_negative"),
                 auroc=fmt(dti.get("auroc")),
                 auprc=fmt(dti.get("auprc")),
+                threshold=fmt(dti.get("threshold")),
+                subset=subset,
                 acc=fmt(dti.get("accuracy")),
                 f1=fmt(dti.get("f1")),
                 best_f1=fmt(best.get("f1")),
@@ -78,7 +76,7 @@ def main() -> None:
         "",
         "## Notes",
         "",
-        "- `(m)` means DTA metrics are computed only on rows with measured affinity (`dta_weight>0`).",
+        "- Oracle F1 selects a threshold on the evaluated rows. Use the fixed-threshold F1 for comparisons.",
         "- CSAR has only positive affinity-labelled complexes, so DTI AUROC/AUPRC are not meaningful there.",
         "- Yamanishi is binary-only; both positive and negative rows have `dta_weight=0`, so DTA metrics are not defined for that benchmark.",
         "",

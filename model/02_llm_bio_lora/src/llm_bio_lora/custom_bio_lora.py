@@ -101,12 +101,10 @@ class BioLoRALinear(nn.Module):
             return base_y
 
         dropped = self.dropout(x)
-        # expert_mid: [experts, batch, seq, rank]
-        expert_mid = torch.einsum("bsi,eri->ebsr", dropped, self.lora_a)
-        # expert_out: [experts, batch, seq, out]
-        expert_out = torch.einsum("ebsr,eor->ebso", expert_mid, self.lora_b)
+        # Gate in rank space so the output dimension is never replicated per expert.
+        low = torch.einsum("bsi,eri->bser", dropped, self.lora_a)
         weights = self.route_weights(x.shape[0], x.device, x.dtype)
-        update = torch.einsum("be,ebso->bso", weights, expert_out)
+        update = torch.einsum("bser,eor->bso", low * weights[:, None, :, None], self.lora_b)
         return base_y + update * self.scale
 
 

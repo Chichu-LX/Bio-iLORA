@@ -17,12 +17,17 @@ def load_embedding_npz(
     artifacts. Never use this reader for downloaded or otherwise untrusted NPZ
     files.
     """
-    data = np.load(path, allow_pickle=True)
-    if id_key not in data or "embeddings" not in data:
-        raise KeyError(f"{path} must contain {id_key!r} and 'embeddings'")
-    ids = [str(value) for value in data[id_key].tolist()]
-    embeddings = data["embeddings"].astype(np.float32)
-    if embeddings.ndim != 2 or embeddings.shape[0] != len(ids):
+    with np.load(path, allow_pickle=True) as data:
+        if id_key not in data or "embeddings" not in data:
+            raise KeyError(f"{path} must contain {id_key!r} and 'embeddings'")
+        raw_ids = data[id_key]
+        if raw_ids.ndim != 1 or not raw_ids.size:
+            raise ValueError(f"{path}: expected nonempty one-dimensional {id_key}")
+        ids = [str(value) for value in raw_ids.tolist()]
+        if any(not key.strip() for key in ids):
+            raise ValueError(f"{path}: blank {id_key}")
+        embeddings = data["embeddings"].astype(np.float32, copy=False)
+    if embeddings.ndim != 2 or embeddings.shape[0] != len(ids) or not embeddings.shape[1]:
         raise ValueError(
             f"{path}: {id_key}/embeddings shape mismatch "
             f"({len(ids)} ids, shape={embeddings.shape})"

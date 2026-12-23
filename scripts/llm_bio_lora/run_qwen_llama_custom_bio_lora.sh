@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="${ROOT:-/root/dti-dta}"
-PY="${PY:-/root/anaconda3/envs/dti_dta/bin/python}"
-GPU="${GPU:-3}"
+ROOT="${ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
+GPU="${GPU:-0}"
 
 cd "$ROOT"
 source scripts/project_env.sh
+PY="${PY:-$PYTHON}"
 mkdir -p logs results/llm_bio_lora_control experiments/11_llm_bio_lora_control/tables experiments/11_llm_bio_lora_control/outputs
 
 export CUDA_VISIBLE_DEVICES="$GPU"

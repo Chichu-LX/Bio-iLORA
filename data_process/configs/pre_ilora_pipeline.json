@@ -1,6 +1,4 @@
 {
-  "project_dir": "/root/dti-dta",
-  "python": "/root/anaconda3/envs/dti_dta/bin/python",
   "datasets": "bindingdb,pdbbind,davis,kiba",
   "output_dir": "data/03_processed/unified",
   "workers": 8,

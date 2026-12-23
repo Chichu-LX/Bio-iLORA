@@ -3,14 +3,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/project_env.sh
 
-if [[ -z "${PYTHON:-}" ]]; then
-  if [[ -x /root/anaconda3/envs/dti_dta/bin/python ]]; then
-    PYTHON=/root/anaconda3/envs/dti_dta/bin/python
-  else
-    PYTHON=python3
-  fi
-fi
-
 GPU_LIST="${GPU_LIST:-0}"
 IFS=',' read -r -a GPU_ARRAY <<< "$GPU_LIST"
 NPROC="${NPROC_PER_NODE:-${#GPU_ARRAY[@]}}"
@@ -31,11 +23,10 @@ if [[ ! -f "$DRUG_EMBEDDING_NPZ" || ! -f "$TARGET_EMBEDDING_NPZ" ]]; then
   exit 2
 fi
 
-if [[ ! -f "$SPLIT_DIR/unified_train.jsonl.gz" || ! -f "$SPLIT_DIR/unified_valid.jsonl.gz" ]]; then
-  "$PYTHON" data_process/07_split_builders/build_step7_splits.py \
-    --input data/03_processed/unified/enhanced_pair_multiscale_cross_graphs.jsonl.gz \
-    --output-dir "$SPLIT_DIR"
-fi
+# The builder verifies the manifest even when split files already exist.
+"$PYTHON" data_process/07_split_builders/build_step7_splits.py \
+  --input data/03_processed/unified/enhanced_pair_multiscale_cross_graphs.jsonl.gz \
+  --output-dir "$SPLIT_DIR"
 
 if [[ ! -f "$EXTERNAL_DIR/yamanishi_08_warm_train.jsonl.gz" || ! -f "$EXTERNAL_DIR/csar_nrc_hiq_dta_test.jsonl.gz" ]]; then
   "$PYTHON" data_process/07_split_builders/build_step7_external_tests.py \
@@ -100,6 +91,7 @@ TRAIN_PATHS="$SPLIT_DIR/unified_train.jsonl.gz,$EXTERNAL_DIR/yamanishi_08_warm_t
 "$PYTHON" -m bio_ilora.evaluate_step7 \
   --checkpoint "$RESULT_DIR/latest_model.pt" \
   --data-paths "$EXTERNAL_DIR/csar_nrc_hiq_dta_test.jsonl.gz" \
+  --predictions-output "$RESULT_DIR/predictions_csar_dta_test.npz" \
   --output "$RESULT_DIR/eval_csar_dta_test.json" \
   --drug-embedding-npz "$DRUG_EMBEDDING_NPZ" \
   --target-embedding-npz "$TARGET_EMBEDDING_NPZ" \

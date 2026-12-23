@@ -372,3 +372,64 @@ def test_auprc_is_invariant_to_label_order_inside_ties() -> None:
     first = auprc([1, 1, 0, 0], scores)
     second = auprc([1, 0, 1, 0], scores)
     assert first == pytest.approx(second)
+
+
+def test_invalid_ranking_scores_and_exact_calibration():
+    from bio_ilora.evaluate_step7 import auroc, best_f1_threshold
+
+    for metric in (auroc, auprc, best_f1_threshold):
+        with pytest.raises(ValueError, match="finite"):
+            metric([0, 1], [float("nan"), 1])
+        with pytest.raises(ValueError, match="length"):
+            metric([0], [0.1, 0.2])
+    report = calibration_metrics([0, 1], [0.0, 1.0])
+    assert report["brier"] == report["ece"] == 0
+    assert math.isfinite(report["nll"])
+
+
+def test_failed_save_preserves_checkpoint(tmp_path, monkeypatch):
+    from bio_ilora.train_step7 import _atomic_save
+
+    path = tmp_path / "model.pt"
+    _atomic_save({"step": 1}, path)
+
+    def fail(payload, temp):
+        temp.write_bytes(b"partial")
+        raise OSError("full disk")
+
+    monkeypatch.setattr(torch, "save", fail)
+    with pytest.raises(OSError):
+        _atomic_save({"step": 2}, path)
+    assert torch.load(path, weights_only=True)["step"] == 1
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("llm", [False, True])
+def test_rank_space_routing_matches_full_expert_outputs_and_gradients(llm):
+    from bio_ilora.dynamic_lora import RoutingLoRALinear
+    from llm_bio_lora.custom_bio_lora import BioLoRAConfig, BioLoRALinear
+
+    torch.manual_seed(13)
+    x = torch.randn(2, 5, 7, dtype=torch.float64, requires_grad=True)
+    cond = torch.randn(2, 4, dtype=torch.float64, requires_grad=True)
+    if llm:
+        layer = BioLoRALinear(torch.nn.Linear(7, 11), BioLoRAConfig(
+            rank=3, num_experts=2, condition_dim=4, dropout=0.0)).double()
+        layer.set_condition(cond)
+        a, b, scale = layer.lora_a, layer.lora_b, layer.scale
+    else:
+        layer = RoutingLoRALinear(7, 11, rank=3, num_experts=2, condition_dim=4, dropout=0.0).double()
+        a, b, scale = layer.A, layer.B, layer.scaling
+    with torch.no_grad():
+        a.normal_()
+        b.normal_()
+    actual = layer(x) if llm else layer(x, cond)
+    route = torch.softmax(layer.router(cond), dim=-1)
+    mid = torch.einsum("bni,eri->bner", x, a)
+    full = torch.einsum("bner,eor->bneo", mid, b)
+    expected = layer.base(x) + torch.einsum("be,bneo->bno", route, full) * scale
+    torch.testing.assert_close(actual, expected)
+    inputs = [x, cond, a, b, *layer.router.parameters()]
+    for g, ref in zip(torch.autograd.grad(actual.square().sum(), inputs),
+                      torch.autograd.grad(expected.square().sum(), inputs)):
+        torch.testing.assert_close(g, ref)

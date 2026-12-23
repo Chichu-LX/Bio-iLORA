@@ -132,6 +132,7 @@ class RoutingLoRALinear(nn.Module):
         route = torch.softmax(self.router(condition), dim=-1)
         self.last_route = route.detach()
         low = torch.einsum("bni,eri->bner", x_drop, self.A)
-        updates = torch.einsum("bner,eor->bneo", low, self.B)
-        mixed = torch.einsum("be,bneo->bno", route, updates) * self.scaling
+        # Gate before projecting to avoid an expert-by-output activation.
+        weighted = low * route[:, None, :, None]
+        mixed = torch.einsum("bner,eor->bno", weighted, self.B) * self.scaling
         return base_out + mixed

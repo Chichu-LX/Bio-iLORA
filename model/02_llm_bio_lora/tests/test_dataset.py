@@ -77,3 +77,14 @@ def test_balance_requires_both_classes(tmp_path) -> None:
     )
     with pytest.raises(ValueError, match="one class is empty"):
         load_pair_examples(path, balance_dti=True)
+
+
+@pytest.mark.parametrize("balanced", [False, True])
+def test_reproducible_reservoir(tmp_path, balanced):
+    path = _write_rows(tmp_path, [{"unified_pair_id": str(i), "dti_label": i % 2} for i in range(200)])
+    rows = load_pair_examples(path, 12, 42, balanced)
+    assert len({x.pair_id for x in rows}) == len(rows) == 12
+    assert max(int(x.pair_id) for x in rows) > 12
+    assert [x.pair_id for x in rows] == [x.pair_id for x in load_pair_examples(path, 12, 42, balanced)]
+    if balanced:
+        assert sum(x.dti_label for x in rows) == 6

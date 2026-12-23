@@ -11,7 +11,6 @@ import argparse
 import csv
 import json
 import math
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -235,6 +234,23 @@ def evaluate(
     return metrics, arrays
 
 
+def save_predictions(out_dir: Path, stem: str, arrays: dict[str, np.ndarray]) -> None:
+    np.savez_compressed(out_dir / f"{stem}.npz", **arrays)
+    with (out_dir / f"{stem}.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["pair_id", "source", "dti_label", "dti_prob", "affinity_label", "affinity_pred", "dta_weight"])
+        for i in range(len(arrays["dti_label"])):
+            writer.writerow([
+                arrays["pair_id"][i],
+                arrays["source"][i],
+                float(arrays["dti_label"][i]),
+                float(arrays["dti_prob"][i]),
+                float(arrays["affinity_label"][i]),
+                float(arrays["affinity_pred"][i]),
+                float(arrays["dta_weight"][i]),
+            ])
+
+
 def train() -> None:
     args = parse_args()
     if args.batch_size <= 0 or args.grad_accum <= 0:
@@ -282,6 +298,9 @@ def train() -> None:
     with (out_dir / "data_manifest.json").open("w", encoding="utf-8") as handle:
         json.dump(
             {
+                "sampling": "reservoir_v1",
+                "seed": args.seed,
+                "balance_dti": args.balance_dti,
                 "train_path": args.train_path,
                 "valid_path": args.valid_path,
                 "train_examples": len(train_examples),
@@ -416,7 +435,7 @@ def train() -> None:
             pending_microbatches = 0
             step += 1
             if step % max(args.eval_every, 1) == 0 or step == total_steps:
-                metrics, _ = evaluate(model, valid_loader, device)
+                metrics, validation_arrays = evaluate(model, valid_loader, device)
                 metrics.update(
                     {
                         "step": step,
@@ -444,6 +463,8 @@ def train() -> None:
                         },
                         out_dir / "best_model.pt",
                     )
+                    if args.save_predictions:
+                        save_predictions(out_dir, "predictions_valid_best", validation_arrays)
                 accum_loss = 0.0
                 accum_count = 0
                 model.train()
@@ -465,20 +486,9 @@ def train() -> None:
             out_dir / "best_model.pt",
         )
     if args.save_predictions:
-        np.savez_compressed(out_dir / "predictions_valid.npz", **arrays)
-        with (out_dir / "predictions_valid.csv").open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.writer(handle)
-            writer.writerow(["pair_id", "source", "dti_label", "dti_prob", "affinity_label", "affinity_pred", "dta_weight"])
-            for i in range(len(arrays["dti_label"])):
-                writer.writerow([
-                    arrays["pair_id"][i],
-                    arrays["source"][i],
-                    float(arrays["dti_label"][i]),
-                    float(arrays["dti_prob"][i]),
-                    float(arrays["affinity_label"][i]),
-                    float(arrays["affinity_pred"][i]),
-                    float(arrays["dta_weight"][i]),
-                ])
+        save_predictions(out_dir, "predictions_valid", arrays)
+        if best_metrics is None:
+            save_predictions(out_dir, "predictions_valid_best", arrays)
     print(json.dumps({"final": final_metrics, "best": best_metrics or final_metrics, "output_dir": str(out_dir)}, ensure_ascii=False, indent=2))
 
 

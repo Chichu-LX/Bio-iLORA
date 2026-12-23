@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="${ROOT:-/root/dti-dta}"
-PYTHON="${PYTHON:-/root/anaconda3/envs/dti_dta/bin/python}"
+ROOT="${ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 LOG_DIR="${ROOT}/logs/experiments"
 EXP_ENTITY_SCAN_LIMIT="${EXP_ENTITY_SCAN_LIMIT:-0}"
 EXP_PAIR_SCAN_LIMIT="${EXP_PAIR_SCAN_LIMIT:-0}"
 
 mkdir -p "${LOG_DIR}"
 cd "${ROOT}"
+source scripts/project_env.sh
 
 echo "[run] root=${ROOT}"
 echo "[run] python=${PYTHON}"

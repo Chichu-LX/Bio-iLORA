@@ -64,3 +64,11 @@ def test_repeat_and_sample_cap_are_rejected(tmp_path: Path) -> None:
             repeat=True,
             allow_hash_prefix_fallback=True,
         )
+
+
+def test_empty_repeat_cannot_spin_forever(tmp_path):
+    path = tmp_path / "pairs.jsonl.gz"
+    _write_rows(path, 1)
+    dataset = PairGraphIterableDataset([path], repeat=True, exclude_sources=["bindingdb"])
+    with pytest.raises(RuntimeError, match="no usable samples"):
+        next(iter(dataset))

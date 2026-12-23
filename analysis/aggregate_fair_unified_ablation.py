@@ -67,13 +67,18 @@ def finite(value: Any) -> float | None:
 def flatten_eval(path: Path) -> dict[str, Any]:
     data = read_json(path)
     dti = data.get("dti") or {}
-    dta = (
-        data.get("dta_measured")
-        or data.get("dta_positive_only")
-        or data.get("dta_all")
-        or {}
-    )
+    if not data or not dti or not data.get("num_samples"):
+        raise ValueError(f"{path}: missing or empty evaluation")
+    subset = next((k for k in ("dta_measured", "dta_positive_only", "dta_all") if k in data), "missing")
+    dta = data.get(subset) or {}
     return {
+        "architecture": data.get("checkpoint_architecture_version", "unversioned"),
+        "training_seed": data.get("training_seed"),
+        "checkpoint_step": data.get("checkpoint_step"),
+        "dta_subset": subset,
+        "normalization": data.get("dta_normalization_path"),
+        "threshold": finite(dti.get("threshold")),
+        "fixed_f1": finite(dti.get("f1")),
         "n": data.get("num_samples"),
         "positive": data.get("num_positive"),
         "negative": data.get("num_negative"),
@@ -186,8 +191,8 @@ def load_csar_overlap_index(path: Path) -> dict[str, bool]:
 def load_npz(path: Path) -> dict[str, np.ndarray] | None:
     if not path.exists():
         return None
-    data = np.load(path, allow_pickle=True)
-    return {key: data[key] for key in data.files}
+    with np.load(path, allow_pickle=True) as data:
+        return {key: data[key] for key in data.files}
 
 
 def aggregate_values(rows: list[dict[str, Any]], group_keys: list[str], metric_keys: list[str]) -> list[dict[str, Any]]:
@@ -197,13 +202,22 @@ def aggregate_values(rows: list[dict[str, Any]], group_keys: list[str], metric_k
     out = []
     for key, items in sorted(groups.items()):
         agg = {k: v for k, v in zip(group_keys, key)}
+        if len({str(item["seed"]) for item in items}) != len(items):
+            raise ValueError(f"duplicate seed in {key}")
+        for field in ("architecture", "dta_subset", "normalization", "threshold", "n"):
+            values = {item.get(field) for item in items}
+            if len(values) > 1:
+                raise ValueError(f"inconsistent {field} in {key}")
+            if field in items[0]:
+                agg[field] = items[0][field]
         agg["seeds"] = ",".join(str(x.get("seed")) for x in items)
         agg["seed_count"] = len(items)
         for metric in metric_keys:
             vals = np.array([float(x[metric]) for x in items if x.get(metric) not in (None, "") and math.isfinite(float(x[metric]))], dtype=float)
+            agg[f"{metric}_count"] = len(vals)
             if len(vals):
                 agg[f"{metric}_mean"] = float(vals.mean())
-                agg[f"{metric}_std"] = float(vals.std(ddof=1)) if len(vals) > 1 else 0.0
+                agg[f"{metric}_std"] = float(vals.std(ddof=1)) if len(vals) > 1 else None
             else:
                 agg[f"{metric}_mean"] = None
                 agg[f"{metric}_std"] = None
@@ -249,24 +263,12 @@ def write_report(exp_dir: Path, dti_summary: list[dict[str, Any]], dta_summary: 
     lines = [
         "# Experiment 05 Report: Fair Unified Bio-iLORA Mechanism",
         "",
-        "## 1. 实验动机",
-        "",
-        "本实验替换旧 Exp05 中不可比的 strict ablation。所有变体在同一 train/valid/test 文件、同一 label 版本、同一 seed 列表、同一超参数口径上重跑；DTA 主对照只使用 CSAR exact PDB-ID overlap-only 子集，避免把非同分布 uncovered 结构混入主表。",
-        "",
-        "## 2. 数据集合",
-        "",
-        "- Train: `data/05_splits/step7/unified_train.jsonl.gz` plus repeated `yamanishi_08_warm_train.jsonl.gz`.",
-        "- Internal valid: `data/05_splits/step7/unified_valid.jsonl.gz`.",
-        "- DTI external: `data/06_external/step7/yamanishi_08_warm_test.jsonl.gz`.",
-        "- DTA external: `data/06_external/step7/csar_nrc_hiq_dta_test.jsonl.gz`, reported primarily on `overlap_only_exact_pdb_id`.",
-        "- Frozen prefix sources: 优先使用 cached ChemBERTa ligand embedding 与 ESM-2 3B target embedding；若缓存缺失，脚本才回退 deterministic 32-d hash cache slot，并在 `outputs/run_config.json` 中可审计。",
-        "- Main configuration: 4 Transformer layers, `lambda_dti=0.6`, `lambda_dta=0.4`, `lambda_latent=1e-3`, Huber DTA loss, forced-negative DTA loss weight set to 0.",
-        "",
-        "## 3. 实验结果",
+        f"Checkpoint architecture: {dti_summary[0]['architecture']}. Unversioned results are historical only.",
+        "Review per-seed CSVs for DTA scope, thresholds and effective metric counts. Warm splits do not establish cold-start performance.",
         "",
         "### 3.1 DTI multi-seed summary",
         "",
-        "| model | split | seeds | AUROC | AUPRC | F1 |",
+        "| model | split | seeds | AUROC | AUPRC | Fixed F1 |",
         "| --- | --- | ---: | ---: | ---: | ---: |",
     ]
     for row in dti_summary:
@@ -274,7 +276,7 @@ def write_report(exp_dir: Path, dti_summary: list[dict[str, Any]], dta_summary: 
             f"| {row['model']} | {row['split']} | {row['seed_count']} | "
             f"{fmt(row.get('auroc_mean'))}±{fmt(row.get('auroc_std'))} | "
             f"{fmt(row.get('auprc_mean'))}±{fmt(row.get('auprc_std'))} | "
-            f"{fmt(row.get('best_f1_mean'))}±{fmt(row.get('best_f1_std'))} |"
+            f"{fmt(row.get('fixed_f1_mean'))}±{fmt(row.get('fixed_f1_std'))} |"
         )
     lines.extend([
         "",
@@ -298,7 +300,7 @@ def write_report(exp_dir: Path, dti_summary: list[dict[str, Any]], dta_summary: 
             efficiency_rows = list(csv.DictReader(fh))
     lines.extend([
         "",
-        "### 3.3 PEFT efficiency summary",
+        "### 3.3 Parameter and runtime summary",
         "",
         "| model | seeds | trainable params | trainable ratio | GPU-hours |",
         "| --- | ---: | ---: | ---: | ---: |",
@@ -310,18 +312,7 @@ def write_report(exp_dir: Path, dti_summary: list[dict[str, Any]], dta_summary: 
             f"| {row.get('model')} | {row.get('seed_count')} | {fmt(row.get('trainable_parameters_mean'), 0)} | "
             f"{fmt(row.get('trainable_ratio_mean'))} | {fmt(row.get('gpu_hours_mean'))}±{fmt(row.get('gpu_hours_std'))} |"
         )
-    lines.extend([
-        "",
-        "## 4. 揭示我们模型有什么优势",
-        "",
-        "该实验的价值是把 Bio-iLORA 的机制比较放回可审计协议下：同 split、同 label、同 seed、多指标均值/方差、真实 frozen embedding 优先接入。只有在该协议下成立的结果才作为论文主表；若 dynamic/routing 图机制仍不能超过 static LoRA，论文贡献将定位为可解释的条件化 adapter、结构化诊断和 overlap-only DTA 控制，而不是夸大图先验的绝对性能。",
-        "",
-        "## 5. 完整性审计",
-        "",
-        "- split 完整性：所有变体由同一脚本、同一数据路径和同一 seed 列表训练/评估。",
-        "- DTA 主表完整性：仅使用 `overlap_only_exact_pdb_id` 作为 DTA 主对照。",
-        "- 合规性：未把 CSAR 测试样本隐式加入训练；任何 CSAR domain adaptation 必须单独标注并保留 holdout。",
-    ])
+    lines.append("CSAR exact-ID overlap is a diagnostic subset. Check training membership independently.")
     exp_dir.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
     (exp_dir / "EXPERIMENT_REPORT.md").write_text(text, encoding="utf-8")
@@ -351,13 +342,25 @@ def main() -> None:
     nproc = int(run_config.get("nproc_per_node") or 1)
     log_dir = exp_dir / "logs"
 
-    for run_dir in sorted(result_root.glob("*/seed_*")):
+    runs = sorted(result_root.glob("*/seed_*"))
+    if not runs:
+        raise ValueError(f"no seed runs in {result_root}")
+    seeds = run_config.get("seeds")
+    expected = set(str(seeds).replace(" ", "").split(",")) if isinstance(seeds, str) and seeds else {p.name[5:] for p in runs}
+    if isinstance(seeds, list):
+        expected = set(map(str, seeds))
+    for model_dir in {p.parent for p in runs}:
+        if {p.name[5:] for p in runs if p.parent == model_dir} != expected:
+            raise ValueError(f"incomplete or unexpected seed set in {model_dir}, expected {sorted(expected)}")
+    for run_dir in runs:
         model = run_dir.parent.name
         seed = run_dir.name.replace("seed_", "")
         efficiency_rows.append(parse_efficiency_row(log_dir / f"{model}.seed{seed}.train.log", model, seed, nproc))
         for split, filename in [("internal_valid", "eval_unified_valid.json"), ("yamanishi_warm", "eval_yamanishi_warm_test.json")]:
             row = {"model": model, "seed": seed, "split": split}
             row.update(flatten_eval(run_dir / filename))
+            if row["training_seed"] is not None and str(row["training_seed"]) != seed:
+                raise ValueError(f"{run_dir}: checkpoint seed differs from directory")
             dti_rows.append(row)
         pred = load_npz(run_dir / "predictions_csar_dta_test.npz")
         if pred is None:
@@ -365,20 +368,30 @@ def main() -> None:
         pair_ids = np.array([str(x) for x in pred["unified_pair_id"].tolist()], dtype=object)
         y_true = pred["dta_label"].astype(float)
         y_pred = pred["dta_prediction"].astype(float)
-        overlap = np.array([overlap_index.get(pid, False) for pid in pair_ids], dtype=bool)
+        if len(set(pair_ids)) != len(pair_ids) or set(pair_ids) - overlap_index.keys():
+            raise ValueError(f"{run_dir}: duplicate or unmatched CSAR IDs")
+        overlap = np.array([overlap_index[pid] for pid in pair_ids], dtype=bool)
+        measured = pred.get("dta_weight", np.ones(len(pair_ids))) > 0
+        if not (pair_ids.shape == measured.shape == y_true.shape == y_pred.shape):
+            raise ValueError(f"{run_dir}: inconsistent CSAR array shapes")
         for subset, mask in {
             "overlap_only_exact_pdb_id": overlap,
             "all_csar_diagnostic": np.ones(len(pair_ids), dtype=bool),
             "uncovered_only_diagnostic": ~overlap,
         }.items():
             row = {"model": model, "seed": seed, "subset": subset}
+            mask = mask & measured
             row.update(dta_metrics(y_true[mask], y_pred[mask]))
             dta_rows.append(row)
 
+    if len({r["architecture"] for r in dti_rows}) != 1:
+        raise ValueError("cannot mix checkpoint architecture versions")
+    if dta_rows and len(dta_rows) != len(runs) * 3:
+        raise ValueError("incomplete CSAR predictions across runs")
     write_csv(table_dir / "fair_unified_seed_metrics.csv", dti_rows)
     write_csv(table_dir / "fair_unified_dta_overlap_only_seed_metrics.csv", dta_rows)
     write_csv(table_dir / "fair_unified_efficiency_seed_metrics.csv", efficiency_rows)
-    dti_summary = aggregate_values(dti_rows, ["model", "split"], ["auroc", "auprc", "best_f1", "rmse", "mae", "pearson", "ci"])
+    dti_summary = aggregate_values(dti_rows, ["model", "split"], ["auroc", "auprc", "fixed_f1", "best_f1", "rmse", "mae", "pearson", "ci"])
     dta_summary = aggregate_values(
         [r for r in dta_rows if r.get("subset") == "overlap_only_exact_pdb_id"],
         ["model", "subset"],

@@ -8,6 +8,7 @@ import math
 import os
 import random
 import time
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 import torch
@@ -198,12 +199,23 @@ def train_smoke(args) -> None:
     print(json.dumps({"status": "ok", "out_dir": str(out_dir)}, indent=2), flush=True)
 
 
+def _atomic_save(payload: dict, destination: Path) -> None:
+    """Keep the previous checkpoint readable even if serialization fails."""
+    with NamedTemporaryFile(dir=destination.parent, delete=False, suffix=".pt") as f:
+        tmp = Path(f.name)
+    try:
+        torch.save(payload, tmp)
+        tmp.replace(destination)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def save_checkpoint(args, model, optim, cfg: Step7Config, out_dir: Path, step: int, history: list[dict]) -> None:
     if not rank0():
         return
     raw_model = model.module if hasattr(model, "module") else model
     out_dir.mkdir(parents=True, exist_ok=True)
-    torch.save(
+    _atomic_save(
         {
             "step": step,
             "model_state": raw_model.state_dict(),
@@ -218,7 +230,7 @@ def save_checkpoint(args, model, optim, cfg: Step7Config, out_dir: Path, step: i
         "\n".join(json.dumps(r, ensure_ascii=False) for r in history) + "\n",
         encoding="utf-8",
     )
-    torch.save(
+    _atomic_save(
         {
             "model_state": raw_model.state_dict(),
             "config": cfg.__dict__,

@@ -118,9 +118,10 @@ def main() -> None:
     env = os.environ.copy()
 
     if args.nohup:
-        log = f"logs/pre_ilora_pipeline_$(date +%Y%m%d_%H%M%S).log"
+        log = "logs/pre_ilora_pipeline_$(date +%Y%m%d_%H%M%S).log"
         inner = [
             "./scripts/run_pre_ilora_pipeline.sh",
+            "--config", str(Path(args.config).resolve()),
             "--steps",
             ",".join(steps),
         ]
@@ -131,7 +132,7 @@ def main() -> None:
         if args.skip_download:
             inner.append("--skip-download")
         print("Run on server:")
-        print(f"cd {cfg.get('project_dir', str(project_dir))}")
+        print("cd " + shlex.quote(cfg.get("project_dir") or str(project_dir)) + " && mkdir -p logs")
         print(f"nohup {shell_join(inner)} > {log} 2>&1 & echo $! > logs/pre_ilora_pipeline.pid")
         return
 

@@ -142,12 +142,15 @@ class FrozenFeatureLookup:
             raise FileNotFoundError(f"frozen embedding npz not found: {self.path}")
         import numpy as np
 
-        data = np.load(self.path, allow_pickle=True)
-        if id_key not in data or "embeddings" not in data:
-            raise KeyError(f"{self.path} must contain '{id_key}' and 'embeddings'")
-        raw_ids = [str(x) for x in data[id_key].tolist()]
-        raw_emb = data["embeddings"].astype("float32", copy=False)
-        if raw_emb.ndim != 2:
+        with np.load(self.path, allow_pickle=True) as data:
+            if id_key not in data or "embeddings" not in data:
+                raise KeyError(f"{self.path} must contain '{id_key}' and 'embeddings'")
+            ids = data[id_key]
+            if ids.ndim != 1 or not ids.size:
+                raise ValueError(f"{self.path}: expected a nonempty 1-D ID array")
+            raw_ids = [str(x) for x in ids.tolist()]
+            raw_emb = data["embeddings"].astype("float32", copy=False)
+        if raw_emb.ndim != 2 or not raw_emb.shape[1]:
             raise ValueError(f"embeddings in {self.path} must be 2D, got {raw_emb.shape}")
         if len(raw_ids) != raw_emb.shape[0]:
             raise ValueError(
@@ -520,6 +523,7 @@ class PairGraphIterableDataset(IterableDataset):
         emitted = 0
         global_idx = 0
         while True:
+            initial_count = emitted
             for path in self.paths:
                 with gzip.open(path, "rt", encoding="utf-8") as fh:
                     for line in fh:
@@ -553,6 +557,8 @@ class PairGraphIterableDataset(IterableDataset):
                         yield sample
             if not self.repeat:
                 return
+            if emitted == initial_count:
+                raise RuntimeError(f"no usable samples in repeating shard {shard_id}/{num_shards}")
 
 
 def _norm(value: float, scale: float) -> float:

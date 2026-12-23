@@ -25,13 +25,6 @@ if [[ "$VARIANT" != "v1_baseline" ]]; then
   )
 fi
 
-if [[ -z "${PYTHON:-}" ]]; then
-  if [[ -x /root/anaconda3/envs/dti_dta/bin/python ]]; then
-    PYTHON=/root/anaconda3/envs/dti_dta/bin/python
-  else
-    PYTHON=python3
-  fi
-fi
 
 IFS=',' read -r -a GPU_ARRAY <<< "$GPU_LIST"
 NPROC="${NPROC_PER_NODE:-${#GPU_ARRAY[@]}}"
@@ -54,6 +47,7 @@ mkdir -p "$RESULT_DIR"
   --nproc_per_node="$NPROC" \
   -m bio_ilora.train_step7 \
   --mode train-real \
+  --seed "${SEED:-20260620}" \
   --model-variant "$VARIANT" \
   "${EMBEDDING_ARGS[@]}" \
   --data-paths "$TRAIN_PATHS" \
@@ -100,6 +94,7 @@ CUDA_VISIBLE_DEVICES="$EVAL_GPU" "$PYTHON" -m bio_ilora.evaluate_step7 \
 CUDA_VISIBLE_DEVICES="$EVAL_GPU" "$PYTHON" -m bio_ilora.evaluate_step7 \
   --checkpoint "$RESULT_DIR/latest_model.pt" \
   --data-paths data/06_external/step7/csar_nrc_hiq_dta_test.jsonl.gz \
+  --predictions-output "$RESULT_DIR/predictions_csar_dta_test.npz" \
   --output "$RESULT_DIR/eval_csar_dta_test.json" \
   "${EMBEDDING_ARGS[@]}" \
   --device cuda:0 \

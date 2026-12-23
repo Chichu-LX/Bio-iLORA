@@ -71,6 +71,8 @@ def main() -> None:
 
     exact_mask = np.asarray([p in pdb_map for p in csar_pdb], dtype=bool)
     if pred_bank:
+        metrics["selection_scope"] = "exploratory_minimum_on_csar_test_labels"
+        metrics["independent_test_estimate"] = False
         best_name = min(metrics["variants"], key=lambda k: metrics["variants"][k]["csar_rmse"])
         best_pred = pred_bank[best_name].copy()
         mean_pred = np.mean(np.vstack(list(pred_bank.values())), axis=0)

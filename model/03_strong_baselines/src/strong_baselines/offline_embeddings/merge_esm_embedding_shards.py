@@ -7,6 +7,31 @@ from pathlib import Path
 
 import numpy as np
 
+if __package__:
+    from .embedding_io import load_esm
+else:
+    from embedding_io import load_esm
+
+
+def merge_shards(paths: list[Path]) -> tuple[list[str], np.ndarray]:
+    by_id: dict[str, np.ndarray] = {}
+    dimension = None
+    for path in paths:
+        vectors, width = load_esm(path)
+        if dimension is not None and width != dimension:
+            raise ValueError(f"{path}: expected dimension {dimension}, got {width}")
+        dimension = width
+        for key, value in vectors.items():
+            if key in by_id:
+                raise ValueError(f"{path}: duplicate target ID across shards: {key!r}")
+            if np.max(np.abs(value)) > np.finfo(np.float16).max:
+                raise ValueError(f"{path}: target {key!r} exceeds float16 range")
+            by_id[key] = value.astype(np.float16)
+    if not by_id:
+        raise ValueError("no embeddings to merge")
+    ids = sorted(by_id)
+    return ids, np.stack([by_id[key] for key in ids])
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -20,19 +45,12 @@ def main() -> None:
     if not paths:
         raise FileNotFoundError(f"no shard files matched {project / args.input_glob}")
 
-    by_id: dict[str, np.ndarray] = {}
-    for path in paths:
-        data = np.load(path, allow_pickle=True)
-        ids = [str(x) for x in data["target_ids"].tolist()]
-        emb = data["embeddings"]
-        for i, tid in enumerate(ids):
-            by_id[tid] = emb[i].astype(np.float16)
-
-    target_ids = sorted(by_id)
-    embeddings = np.vstack([by_id[tid] for tid in target_ids]).astype(np.float16)
     out = project / args.output_npz
+    if any(path.resolve() == out.resolve() for path in paths):
+        parser.error("output NPZ must not be an input shard")
+    target_ids, embeddings = merge_shards(paths)
     out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(out, target_ids=np.asarray(target_ids, dtype=object), embeddings=embeddings)
+    np.savez_compressed(out, target_ids=np.asarray(target_ids, dtype=str), embeddings=embeddings)
     report = {
         "input_shards": [str(p) for p in paths],
         "output_npz": str(out),

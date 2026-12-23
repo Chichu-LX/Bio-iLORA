@@ -56,3 +56,15 @@ def test_nonfinite_embedding_fails_fast() -> None:
         project_embeddings_train_only(
             ["a", "b"], [], embeddings, 2, 1, random_state=1
         )
+
+
+def test_csar_training_projection_is_independent_of_test_vectors():
+    from strong_baselines.csar_pocket_shell_esm_baseline import pca_esm
+
+    emb = {"a": np.array([0., 1.]), "b": np.array([1., 0.]), "t": np.array([5., 5.])}
+    training = ["A", "B", "missing"]
+    before, _, report = pca_esm(training, ["T"], emb, 2, 1)
+    emb["t"] = np.array([-500., 1000.])
+    after, _, _ = pca_esm(training, ["T"], emb, 2, 1)
+    np.testing.assert_allclose(before, after)
+    assert report["train_missing_esm"] == 1 and before[-1, 0] == 0

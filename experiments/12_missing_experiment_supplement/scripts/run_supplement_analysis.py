@@ -7,7 +7,6 @@ It does not download training datasets or foundation-model weights.
 
 from __future__ import annotations
 
-import csv
 import json
 import math
 from dataclasses import dataclass
@@ -142,16 +141,17 @@ def safe_pearson(y_true: np.ndarray, y_pred: np.ndarray) -> float:
 def compute_metrics(frame: pd.DataFrame) -> dict[str, float]:
     y = frame["dti_label"].to_numpy(dtype=float)
     p = frame["dti_prob"].to_numpy(dtype=float)
-    affinity_y = frame["affinity_label"].to_numpy(dtype=float)
-    affinity_p = frame["affinity_pred"].to_numpy(dtype=float)
+    measured = frame.loc[frame["dta_weight"] > 0] if "dta_weight" in frame else frame
+    affinity_y = measured["affinity_label"].to_numpy(dtype=float)
+    affinity_p = measured["affinity_pred"].to_numpy(dtype=float)
     pred_label = (p >= 0.5).astype(int)
 
     out = {
         "auroc": float("nan"),
         "auprc": float("nan"),
         "f1": float(f1_score(y, pred_label, zero_division=0)),
-        "rmse": float(math.sqrt(mean_squared_error(affinity_y, affinity_p))),
-        "mae": float(mean_absolute_error(affinity_y, affinity_p)),
+        "rmse": float(math.sqrt(mean_squared_error(affinity_y, affinity_p))) if len(measured) else float("nan"),
+        "mae": float(mean_absolute_error(affinity_y, affinity_p)) if len(measured) else float("nan"),
         "pearson": safe_pearson(affinity_y, affinity_p),
     }
     if len(np.unique(y)) == 2:
@@ -186,43 +186,58 @@ def load_official_best_metrics() -> pd.DataFrame:
     return frame
 
 
-def paired_bootstrap(n_boot: int = 1000, seed: int = 20260620) -> dict[str, pd.DataFrame]:
-    bio = pd.read_csv(BIO_PRED)
-    base = pd.read_csv(BASE_PRED)
-    key_cols = ["pair_id", "source"]
-    merged = bio.merge(base, on=key_cols, suffixes=("_bio", "_base"), validate="one_to_one")
+def align_predictions(bio: pd.DataFrame, base: pd.DataFrame) -> pd.DataFrame:
+    keys = ["pair_id", "source"]
+    if ("dta_weight" in bio) != ("dta_weight" in base):
+        raise ValueError("cannot mix legacy and measured-only prediction files")
+    for frame in (bio, base):
+        if frame.empty or frame[keys].isna().any().any():
+            raise ValueError("missing prediction keys")
+        if not frame["dti_label"].isin([0, 1]).all() or not frame["dti_prob"].between(0, 1).all():
+            raise ValueError("invalid binary labels or probabilities")
+    merged = bio.merge(base, on=keys, suffixes=("_bio", "_base"), validate="one_to_one")
+    if len(merged) != len(bio) or len(merged) != len(base):
+        raise ValueError("prediction key sets differ")
+    if not (merged["dti_label_bio"] == merged["dti_label_base"]).all():
+        raise ValueError("DTI labels differ")
+    if "dta_weight" in bio:
+        weights = merged[["dta_weight_bio", "dta_weight_base"]].to_numpy(dtype=float)
+        if not np.isfinite(weights).all() or (weights < 0).any() or not np.array_equal(weights[:, 0], weights[:, 1]):
+            raise ValueError("invalid or inconsistent DTA weights")
+        merged["measured"] = weights[:, 0] > 0
+    else:
+        merged["measured"] = True  # Historical exports lack an explicit mask.
+    measured = merged.loc[merged["measured"]]
+    values = measured[["affinity_label_bio", "affinity_label_base", "affinity_pred_bio", "affinity_pred_base"]]
+    if not np.isfinite(values.to_numpy(dtype=float)).all() or not (values.iloc[:, 0] == values.iloc[:, 1]).all():
+        raise ValueError("non-finite values or inconsistent measured DTA labels")
+    return merged
 
+
+def paired_bootstrap(n_boot: int = 1000, seed: int = 20260620) -> dict[str, pd.DataFrame]:
+    if n_boot < 1:
+        raise ValueError("n_boot must be positive")
+    keys = {"pair_id": str, "source": str}
+    bio = pd.read_csv(BIO_PRED, dtype=keys)
+    base = pd.read_csv(BASE_PRED, dtype=keys)
+    merged = align_predictions(bio, base)
     checks = {
-        "bio_rows": int(len(bio)),
-        "base_rows": int(len(base)),
-        "paired_rows": int(len(merged)),
-        "label_mismatch_count": int(
-            (
-                (merged["dti_label_bio"] != merged["dti_label_base"])
-                | (merged["affinity_label_bio"] != merged["affinity_label_base"])
-            ).sum()
-        ),
+        "bio_rows": len(bio), "base_rows": len(base), "paired_rows": len(merged),
+        "label_mismatch_count": 0, "dta_rows": int(merged["measured"].sum()),
+        "dta_scope": "measured" if "dta_weight" in bio else "legacy_all",
+        "seed": seed, "requested_resamples": n_boot,
     }
     with (OUT_DIR / "paired_prediction_integrity.json").open("w", encoding="utf-8") as handle:
         json.dump(checks, handle, indent=2, ensure_ascii=False)
 
-    bio_frame = pd.DataFrame(
-        {
-            "dti_label": merged["dti_label_bio"],
-            "dti_prob": merged["dti_prob_bio"],
-            "affinity_label": merged["affinity_label_bio"],
-            "affinity_pred": merged["affinity_pred_bio"],
-        }
-    )
-    base_frame = pd.DataFrame(
-        {
-            "dti_label": merged["dti_label_base"],
-            "dti_prob": merged["dti_prob_base"],
-            "affinity_label": merged["affinity_label_base"],
-            "affinity_pred": merged["affinity_pred_base"],
-        }
-    )
+    def predictions(side: str) -> pd.DataFrame:
+        fields = ["dti_label", "dti_prob", "affinity_label", "affinity_pred"]
+        frame = pd.DataFrame({field: merged[f"{field}_{side}"] for field in fields})
+        frame["dta_weight"] = merged["measured"]
+        return frame
 
+    bio_frame = predictions("bio")
+    base_frame = predictions("base")
     point_rows = []
     for model_name, frame in [("Bio-LoRA v2", bio_frame), ("Unfinetuned LoRA v2", base_frame)]:
         metrics = compute_metrics(frame)
@@ -263,7 +278,7 @@ def paired_bootstrap(n_boot: int = 1000, seed: int = 20260620) -> dict[str, pd.D
     }
     for metric, values in distributions.items():
         arr = np.asarray(values, dtype=float)
-        arr = arr[~np.isnan(arr)]
+        arr = arr[np.isfinite(arr)]
         point_delta = (
             point_df.loc[point_df["model"] == "Bio-LoRA v2", metric.replace("_improvement", "")].iloc[0]
             - point_df.loc[point_df["model"] == "Unfinetuned LoRA v2", metric.replace("_improvement", "")].iloc[0]
@@ -276,9 +291,9 @@ def paired_bootstrap(n_boot: int = 1000, seed: int = 20260620) -> dict[str, pd.D
                 "metric": metric,
                 "label": metric_labels[metric],
                 "point_delta": float(point_delta),
-                "ci95_low": float(np.quantile(arr, 0.025)),
-                "ci95_high": float(np.quantile(arr, 0.975)),
-                "p_one_sided_delta_le_0": float((arr <= 0).mean()),
+                "ci95_low": float(np.quantile(arr, 0.025)) if len(arr) else None,
+                "ci95_high": float(np.quantile(arr, 0.975)) if len(arr) else None,
+                "bootstrap_fraction_le_zero": float((arr <= 0).mean()) if len(arr) else None,
                 "bootstrap_n": int(len(arr)),
             }
         )
@@ -290,13 +305,15 @@ def paired_bootstrap(n_boot: int = 1000, seed: int = 20260620) -> dict[str, pd.D
     dist_df.to_csv(TABLE_DIR / "llama_bio_lora_bootstrap_distributions.csv", index=False)
 
     plot_bootstrap(delta_df, dist_df)
-    plot_prediction_error_landscape(merged)
+    if checks["dta_rows"]:
+        plot_prediction_error_landscape(merged.loc[merged["measured"]])
     official = load_official_best_metrics()
     return {"point": point_df, "official": official, "delta": delta_df, "dist": dist_df}
 
 
 def plot_bootstrap(delta_df: pd.DataFrame, dist_df: pd.DataFrame) -> None:
     ordered = ["auroc", "auprc", "f1", "rmse_improvement", "mae_improvement", "pearson"]
+    ordered = [m for m in ordered if dist_df[m].notna().any()]
     labels = [delta_df.loc[delta_df["metric"] == m, "label"].iloc[0] for m in ordered]
     data = [dist_df[m].dropna().to_numpy(dtype=float) for m in ordered]
 
@@ -314,7 +331,7 @@ def plot_bootstrap(delta_df: pd.DataFrame, dist_df: pd.DataFrame) -> None:
     ax.set_yticks(range(1, len(labels) + 1))
     ax.set_yticklabels(labels)
     ax.set_xlabel("Paired bootstrap effect size; positive favors Bio-LoRA v2")
-    ax.set_title("Bio-LoRA v2 paired superiority over unfinetuned LoRA", pad=12)
+    ax.set_title("Paired differences against unfinetuned LoRA", pad=12)
     ax.grid(axis="x", alpha=0.24)
     fig.tight_layout()
     fig.savefig(FIG_DIR / "llama_bio_lora_bootstrap_violin.png", dpi=300)
@@ -340,7 +357,7 @@ def plot_prediction_error_landscape(merged: pd.DataFrame) -> None:
     ax.axhline(0, color="#F7F7F7", lw=1.1, ls="--")
     ax.set_xlabel("Affinity label")
     ax.set_ylabel("Absolute-error reduction vs unfinetuned LoRA")
-    ax.set_title("Where Bio-LoRA reduces DTA error")
+    ax.set_title("Paired DTA error differences")
     cbar = fig.colorbar(hb, ax=ax)
     cbar.set_label("Pair count")
     fig.tight_layout()
@@ -706,13 +723,13 @@ def write_reports(
 
 {markdown_table(official, ["model", "step", "trainable_parameters", "adapter_modules", "auroc", "auprc", "f1", "rmse", "mae", "pearson"])}
 
-下面表格基于保存的 final prediction CSV 重新计算，用于成对 bootstrap。该口径和上面的 best-step 口径不同，因此只作为稳定性/显著性补充：
+下表使用最后一步预测进行成对重采样。含权重时只计算有测量的 DTA 样本，旧文件无权重时保留历史全行口径，详见 paired_prediction_integrity.json。
 
 {markdown_table(point, ["model", "metric_source", "auroc", "auprc", "f1", "rmse", "mae", "pearson"])}
 
-{markdown_table(delta, ["label", "point_delta", "ci95_low", "ci95_high", "p_one_sided_delta_le_0", "bootstrap_n"])}
+{markdown_table(delta, ["label", "point_delta", "ci95_low", "ci95_high", "bootstrap_fraction_le_zero", "bootstrap_n"])}
 
-正向 delta 均表示 Bio-LoRA v2 优于未微调 LoRA v2，其中 RMSE/MAE 使用 error reduction 表示。由于 best checkpoint 的逐样本预测未单独保存，bootstrap 在 final prediction CSV 上执行；这不改变 Exp11 的正式 best-step 结论，而是补充说明保存预测文件上的成对改善仍稳定。Bootstrap 分布图见 `figures/llama_bio_lora_bootstrap_violin.png`，DTA 误差改善密度图见 `figures/llama_bio_lora_error_reduction_hexbin.png`。
+正差表示 Bio-LoRA v2 更优，误差指标采用对照减去实验组。bootstrap_fraction_le_zero 表示重采样差值不大于零的比例，不能代替跨训练种子的检验。
 
 ### 3.2 RCSB 结构来源与本地重绘
 
@@ -720,9 +737,9 @@ def write_reports(
 
 RCSB 网页截图已保存作为来源证据；论文正式图建议采用本地 RCSB PDB 重绘的 `rcsb_local_pocket_render_panel.png`，该图只依赖下载的 PDB 坐标、蛋白 CA trace、非水配体原子和 6 A ligand-proximal pocket residues。
 
-## 4. 揭示我们模型有什么优势
+## 4. 解释范围
 
-该补充实验强化了 Bio-iLORA 的两个优势。第一，Bio-LoRA 的收益不是单个指标的偶然波动，而是在 AUROC、AUPRC、F1、RMSE、MAE 和 Pearson 上均表现为成对正向改善。第二，社区摘要与 cross-graph 解释可以落回真实结构：RCSB 页面、PDB 文件和本地结构重绘形成可追溯链条，使模型不只是黑盒预测器，还能输出结构生物学可审查的 pocket/community 证据。
+按上表逐项核对差值和置信区间。结构图只用于展示案例，不能独立证明解释的忠实度。
 
 ## 5. 缺失实验审计
 
@@ -730,9 +747,7 @@ RCSB 网页截图已保存作为来源证据；论文正式图建议采用本地
 
 ## 6. 完整性审计
 
-- 数据完整性：通过，成对预测文件 8000 对完全配对；RCSB 三个案例均已保存 PDB 与页面截图。
-- 对比完整性：通过，新增 Bio-LoRA vs 未微调 LoRA 的成对 bootstrap 检验，并明确哪些项目已由 Exp03/04/07/08/09 覆盖。
-- 图形完整性：通过，RCSB 网页截图作为 provenance，本地重绘图作为论文主图候选；未把本地图误标为 RCSB 官方渲染。
+配对数量和监督范围见 outputs/paired_prediction_integrity.json。结构来源请对照 RCSB 记录核验。
 """
     (EXP12 / "EXPERIMENT_REPORT.md").write_text(report, encoding="utf-8")
     (EXP12 / "MISSING_EXPERIMENTS_SUPPLEMENT.md").write_text(report, encoding="utf-8")

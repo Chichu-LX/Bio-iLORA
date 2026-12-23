@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from pathlib import Path
 
 import numpy as np
@@ -54,6 +53,10 @@ def main() -> None:
     parser.add_argument("--dtype", choices=["float16", "bfloat16", "float32"], default="float16")
     parser.add_argument("--flush-every", type=int, default=100)
     args = parser.parse_args()
+    if not 0 <= args.shard_index < args.num_shards:
+        parser.error("require 0 <= shard-index < num-shards")
+    if args.flush_every < 1 or args.limit < 0:
+        parser.error("flush-every must be positive and limit nonnegative")
 
     project = Path(args.project_dir)
     in_path = project / args.input_jsonl
@@ -66,11 +69,22 @@ def main() -> None:
     done_ids: list[str] = []
     done_embs: list[np.ndarray] = []
     if out_path.exists():
-        old = np.load(out_path, allow_pickle=True)
-        done_ids = [str(x) for x in old["target_ids"].tolist()]
-        done_embs = [x.astype(np.float16) for x in old["embeddings"]]
+        with np.load(out_path, allow_pickle=True) as old:
+            done_ids = [str(x) for x in old["target_ids"].tolist()]
+            previous = old["embeddings"].astype(np.float16, copy=False)
+            if previous.ndim != 2 or len(previous) != len(done_ids) or len(set(done_ids)) != len(done_ids):
+                raise ValueError(f"invalid ID/embedding alignment in {out_path}")
+            if not np.isfinite(previous).all():
+                raise ValueError(f"non-finite embeddings in {out_path}")
+            done_embs = list(previous)
     done_set = set(done_ids)
 
+    records = [r for r in records if str(r["target_id"]) not in done_set]
+    if not records:
+        print(json.dumps({"event": "nothing_to_encode", "encoded": len(done_ids)}))
+        return
+    if len({str(r["target_id"]) for r in records}) != len(records):
+        raise ValueError("duplicate target IDs in shard")
     torch_dtype = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}[args.dtype]
     tokenizer = AutoTokenizer.from_pretrained(project / args.model_dir, local_files_only=True)
     model = AutoModel.from_pretrained(
@@ -102,18 +116,20 @@ def main() -> None:
             with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch_dtype, enabled=args.device.startswith("cuda") and torch_dtype != torch.float32):
                 pooled = mean_pool(model(**tokens), tokens, tokenizer)
             emb = pooled.detach().float().cpu().numpy().astype(np.float16)
+        if not np.isfinite(emb).all():
+            raise ValueError(f"non-finite embedding for {tid}")
         done_ids.append(tid)
         done_embs.append(emb)
         done_set.add(tid)
         if len(done_ids) % args.flush_every == 0 or idx == total:
             np.savez_compressed(
                 out_path,
-                target_ids=np.asarray(done_ids, dtype=object),
+                target_ids=np.asarray(done_ids, dtype=str),
                 embeddings=np.vstack(done_embs).astype(np.float16),
                 model_dir=str(project / args.model_dir),
                 max_residues=np.asarray([args.max_residues], dtype=np.int32),
             )
-            print(json.dumps({"event": "flush", "encoded": len(done_ids), "total": total, "pct": round(100 * len(done_ids) / max(total, 1), 3)}), flush=True)
+            print(json.dumps({"event": "flush", "encoded": len(done_ids), "total": total, "pct": round(100 * idx / total, 3)}), flush=True)
 
     report = {
         "input_jsonl": str(in_path),

@@ -55,11 +55,16 @@ def load_and_validate_split(
     return expected_sources
 
 
-def load_source_scores(path: Path, key: str) -> np.ndarray:
-    data = np.load(path)
-    if key not in data.files:
-        raise KeyError(f"{path} does not contain {key!r}; available keys: {data.files}")
-    return np.asarray(data[key], dtype=np.float64)
+def load_source_scores(path: Path, key: str, expected: np.ndarray) -> np.ndarray:
+    with np.load(path) as data:
+        if key not in data.files:
+            raise KeyError(f"{path} does not contain {key!r}, available keys: {data.files}")
+        if "source_y" in data.files and not np.array_equal(data["source_y"], expected):
+            raise ValueError(f"{path}: patch labels do not match validation order")
+        scores = np.asarray(data[key], dtype=np.float64)
+        if scores.shape != expected.shape or not np.isfinite(scores).all():
+            raise ValueError(f"{path}: invalid score shape or non-finite patch scores")
+        return scores
 
 
 def main() -> None:
@@ -77,10 +82,10 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     patch_specs = args.patch or DEFAULT_PATCHES
 
-    base_npz = np.load(project / args.base_pred)
-    y = np.asarray(base_npz["valid_dti"], dtype=np.int8)
-    pred = np.asarray(base_npz["valid_dti_pred"], dtype=np.float64)
-    sources = load_and_validate_split(project, args.valid, base_npz)
+    with np.load(project / args.base_pred) as base_npz:
+        y = np.asarray(base_npz["valid_dti"], dtype=np.int8)
+        pred = np.asarray(base_npz["valid_dti_pred"], dtype=np.float64)
+        sources = load_and_validate_split(project, args.valid, base_npz)
     if len(y) != len(pred) or len(y) != len(sources):
         raise RuntimeError(
             "base labels, predictions, and validation sources must have "
@@ -97,7 +102,9 @@ def main() -> None:
     patched = pred.copy()
     for spec in patch_specs:
         source, patch_path, blend = parse_patch_spec(spec)
-        scores = load_source_scores(project / patch_path, args.source_pred_key)
+        if not np.any(sources == source):
+            raise ValueError(f"unknown patch source {source!r}")
+        scores = load_source_scores(project / patch_path, args.source_pred_key, y[sources == source])
         before = metrics_by_source(y, patched, sources)["by_source"].get(source)
         patched = quantile_patch_source(patched, sources, source, scores, blend)
         after_all = metrics_by_source(y, patched, sources)
@@ -114,7 +121,7 @@ def main() -> None:
 
     final_metrics = metrics_by_source(y, patched, sources)
     report["final"] = final_metrics
-    np.savez_compressed(out_dir / "predictions_best.npz", valid_dti=y, valid_dti_pred=patched, valid_source=sources)
+    np.savez_compressed(out_dir / "predictions_best.npz", valid_dti=y, valid_dti_pred=patched, valid_source=sources.astype(str))
     write_json(out_dir / "metrics.json", report)
     print(json.dumps({"output_dir": str(out_dir), **final_metrics["overall"]}, indent=2), flush=True)
 

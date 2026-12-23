@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROJECT_DIR="${PROJECT_DIR:-/root/dti-dta}"
-PY="${PY:-/root/anaconda3/envs/dti_dta/bin/python}"
-BASE_PRED="${BASE_PRED:-results/step31_oof_rdk_esm_pca256/predictions.npz}"
+PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+BASE_PRED="${BASE_PRED:-results/current_best_dti_base/predictions.npz}"
 N_JOBS="${N_JOBS:-8}"
 
 cd "$PROJECT_DIR"
 source scripts/project_env.sh
+PY="${PY:-$PYTHON}"
 mkdir -p logs results/current_best_dti_davis_patch
 
 "$PY" -m strong_baselines.source_oof_svd_lgbm \

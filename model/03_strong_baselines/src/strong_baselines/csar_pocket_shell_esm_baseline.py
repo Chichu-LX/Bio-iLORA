@@ -10,19 +10,16 @@ import re
 from pathlib import Path
 
 import numpy as np
-from sklearn.decomposition import PCA
 from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import RobustScaler, StandardScaler
 
+from .offline_embeddings.embedding_io import load_embedding_npz
+from .offline_embeddings.embedding_pca import project_embeddings_train_only
 from .csar_pdbbind_structure_baseline import (
-    ELEM,
     RES_CLASS,
-    contact_stats,
-    load_csar as load_csar_base,
-    load_pdbbind as load_pdbbind_base,
     parse_mol2_complex,
     parse_pdb_atoms,
     read_sdf_mol,
@@ -69,30 +66,29 @@ def shell_features(lig: np.ndarray, pocket: np.ndarray, lig_elems: list[str], po
 def load_esm(path: Path) -> tuple[dict[str, np.ndarray], int]:
     if not path.exists():
         return {}, 0
-    data = np.load(path, allow_pickle=True)
-    keys = [str(x).lower() for x in data["keys"]]
-    arr = data["embeddings"].astype(np.float32)
-    return {k: arr[i] for i, k in enumerate(keys)}, int(arr.shape[1])
+    vectors, dim = load_embedding_npz(path, "keys")
+    normalized = {key.lower(): vector for key, vector in vectors.items()}
+    if len(normalized) != len(vectors):
+        raise ValueError("duplicate PDB keys after case normalization")
+    return normalized, dim
 
 
 def pca_esm(train_ids: list[str], test_ids: list[str], esm: dict[str, np.ndarray], dim: int, pca_dim: int) -> tuple[np.ndarray, np.ndarray, dict]:
     if not esm or dim == 0:
         return np.zeros((len(train_ids), 0), dtype=np.float32), np.zeros((len(test_ids), 0), dtype=np.float32), {"esm_loaded": 0}
-    mean = np.mean(np.vstack(list(esm.values())), axis=0)
-    xt = np.vstack([esm.get(p.lower(), mean) for p in train_ids]).astype(np.float32)
-    xv = np.vstack([esm.get(p.lower(), mean) for p in test_ids]).astype(np.float32)
-    scaler = StandardScaler()
-    xts = scaler.fit_transform(xt)
-    xvs = scaler.transform(xv)
-    use_dim = min(pca_dim, xts.shape[0] - 1, xts.shape[1])
-    pca = PCA(n_components=use_dim, random_state=20260616)
-    return pca.fit_transform(xts).astype(np.float32), pca.transform(xvs).astype(np.float32), {
+    xt, xv, report = project_embeddings_train_only(
+        [p.lower() for p in train_ids], [p.lower() for p in test_ids],
+        esm, dim, pca_dim, random_state=20260616,
+    )
+    return xt, xv, {
         "esm_loaded": len(esm),
         "esm_dim": dim,
-        "esm_pca_dim": use_dim,
-        "train_missing_esm": int(sum(p.lower() not in esm for p in train_ids)),
-        "csar_missing_esm": int(sum(p.lower() not in esm for p in test_ids)),
-        "esm_pca_variance": float(np.sum(pca.explained_variance_ratio_)),
+        "esm_pca_dim": report["pca_dim"],
+        "train_missing_esm": report["missing_train_rows"],
+        "csar_missing_esm": report["missing_valid_rows"],
+        "esm_pca_variance": report["pca_explained_variance_ratio_sum"],
+        "esm_fit_scope": report["pca_fit_scope"],
+        "esm_missing_projection": report["missing_projection"],
     }
 
 
