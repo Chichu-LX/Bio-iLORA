@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import edge_routing
 from .dynamic_lora import DynamicLoRALinear, RoutingLoRALinear, StaticLoRALinear
 
 
@@ -17,6 +18,7 @@ ACTIVE_MODEL_VARIANTS = {
     "v2_prefix_frozen",
     "v3_latent_ilora",
     "v4_routing_ilora",
+    edge_routing.VARIANT,
     "static_lora",
     "token_pooled_dynamic_lora",
 }
@@ -24,6 +26,7 @@ PREFIX_MODEL_VARIANTS = {
     "v2_prefix_frozen",
     "v3_latent_ilora",
     "v4_routing_ilora",
+    edge_routing.VARIANT,
     "static_lora",
     "token_pooled_dynamic_lora",
 }
@@ -53,8 +56,34 @@ class Step7Config:
     latent_bias_scale_init: float = 0.25
     model_variant: str = "v4_routing_ilora"
     entity_prefix_dropout: float = 0.0
+    route_mode: str = "paired"
+    route_width: int = 32
+    disable_observed_attention: bool = False
+    source_blind: bool = False
+    disable_degree_features: bool = False
+
+    @property
+    def is_v5(self):
+        return self.model_variant == edge_routing.VARIANT
+
+    def check_inputs(self, args) -> None:
+        if not self.is_v5:
+            return
+        if not args.community_summary_path or args.community_feature_dim != self.raw_feature_dim - 10:
+            raise ValueError("V5 requires original summaries and matching --community-feature-dim")
+        if args.allow_hash_prefix_fallback or args.skip_invalid_rows or args.graph_mode != "full":
+            raise ValueError("V5 requires complete prefixes, strict input checking and full observed graphs")
+        if getattr(args, "dta_negative_weight", 0):
+            raise ValueError("forced-zero rows cannot supervise V5 affinity regression")
 
     def __post_init__(self) -> None:
+        if self.is_v5:
+            if self.raw_feature_dim <= 10 or self.route_width <= 0:
+                raise ValueError("V5 requires semantic community features and a positive route width")
+            if self.route_mode not in edge_routing.MODES:
+                raise ValueError(f"invalid route_mode: {self.route_mode}")
+        elif self.route_mode != "paired" or self.disable_observed_attention or self.source_blind or self.disable_degree_features:
+            raise ValueError("controlled routing switches require the V5 variant")
         positive_fields = {
             "architecture_version": self.architecture_version,
             "raw_feature_dim": self.raw_feature_dim,
@@ -97,16 +126,17 @@ class Step7Config:
 class GraphConditionEncoder(nn.Module):
     """Pool token and graph-bias information into h_graph."""
 
-    def __init__(self, d_model: int, condition_dim: int) -> None:
+    def __init__(self, d_model: int, condition_dim: int, extra_dim: int = 0) -> None:
         super().__init__()
+        width = d_model + 4 + extra_dim
         self.proj = nn.Sequential(
-            nn.LayerNorm(d_model + 4),
-            nn.Linear(d_model + 4, condition_dim),
+            nn.LayerNorm(width),
+            nn.Linear(width, condition_dim),
             nn.GELU(),
             nn.Linear(condition_dim, condition_dim),
         )
 
-    def forward(self, tokens: torch.Tensor, mask: torch.Tensor, graph_bias: torch.Tensor) -> torch.Tensor:
+    def forward(self, tokens, mask, graph_bias, endpoints=None):
         mask_f = mask.float().unsqueeze(-1)
         denom = mask_f.sum(dim=1).clamp_min(1.0)
         pooled = (tokens * mask_f).sum(dim=1) / denom
@@ -128,7 +158,10 @@ class GraphConditionEncoder(nn.Module):
             ],
             dim=-1,
         )
-        return self.proj(torch.cat([pooled, graph_stats], dim=-1))
+        parts = [pooled, graph_stats]
+        if endpoints is not None:
+            parts.append(endpoints)
+        return self.proj(torch.cat(parts, dim=-1))
 
 
 class TokenConditionEncoder(nn.Module):
@@ -491,10 +524,12 @@ class LatentEdgeEncoder(nn.Module):
         ) - self._laplace_cdf(
             -self.edge_threshold, laplace_location, laplace_scale
         )
-        expected_active_prob = poisson_nonzero_prob * (1.0 - inactive_prob)
+        # The Poisson term scales the edge continuously. It is not a Bernoulli draw.
+        nonzero_probability = (1.0 - inactive_prob).clamp(0, 1)
+        weighted_activity = poisson_nonzero_prob * nonzero_probability
         denom = valid.sum(dim=(1, 2)).clamp_min(1.0)
         expected_density = (
-            expected_active_prob * valid
+            weighted_activity * valid
         ).sum(dim=(1, 2)) / denom
         density_penalty = F.relu(expected_density - self.density_target).square()
         aux = {
@@ -505,7 +540,10 @@ class LatentEdgeEncoder(nn.Module):
             "laplace_scale_mean": (laplace_scale * valid).sum(dim=(1, 2)) / denom,
             "laplace_kl": (laplace_kl * valid).sum(dim=(1, 2)) / denom,
             "latent_edge_density": ((sparse_weight != 0).float() * valid).sum(dim=(1, 2)) / denom,
-            "latent_expected_edge_density": expected_density,
+            "latent_expected_edge_density": expected_density,  # historical alias
+            "latent_weighted_activity": expected_density,
+            "latent_sample_nonzero_probability": (nonzero_probability * valid).sum((1, 2)) / denom,
+            "latent_location_density": ((abs_location > self.edge_threshold) * valid).sum((1, 2)) / denom,
             "latent_density_penalty": density_penalty,
             "latent_edge_sparsity": ((sparse_weight == 0).float() * valid).sum(dim=(1, 2)) / denom,
             "latent_bias_scale": bias_scale.expand(x.shape[0]),
@@ -519,9 +557,9 @@ class FusionBlock(nn.Module):
         self.norm1 = nn.LayerNorm(cfg.d_model)
         if cfg.model_variant in {"v3_latent_ilora", "token_pooled_dynamic_lora"}:
             self.attn = GraphAwareDynamicAttention(cfg)
-        elif cfg.model_variant == "v4_routing_ilora":
+        elif cfg.model_variant == "v4_routing_ilora" or (cfg.is_v5 and cfg.route_mode not in {"none", "static"}):
             self.attn = GraphAwareRoutingAttention(cfg)
-        elif cfg.model_variant == "static_lora":
+        elif cfg.model_variant == "static_lora" or (cfg.is_v5 and cfg.route_mode == "static"):
             self.attn = GraphAwareStaticLoRAAttention(cfg)
         else:
             self.attn = GraphAwareStandardAttention(cfg)
@@ -564,7 +602,7 @@ class CommunityTransformerFusion(nn.Module):
         self.uses_graph_condition = cfg.model_variant in {
             "v3_latent_ilora",
             "v4_routing_ilora",
-        }
+        } or (cfg.is_v5 and cfg.route_mode not in {"none", "static"})
         self.token_proj = nn.Linear(cfg.raw_feature_dim, cfg.d_model)
         self.frozen_feature_proj = (
             nn.Sequential(
@@ -584,8 +622,13 @@ class CommunityTransformerFusion(nn.Module):
         self.cls = nn.Parameter(torch.zeros(1, 1, cfg.d_model))
         self.source_emb = nn.Embedding(cfg.num_sources, cfg.d_model)
         self.affinity_type_emb = nn.Embedding(cfg.num_affinity_types, cfg.d_model)
+        self.endpoints = (
+            edge_routing.EndpointSummary(cfg.raw_feature_dim - 10, cfg.route_width, cfg.route_mode)
+            if cfg.is_v5 and cfg.route_mode in edge_routing.ENDPOINT_MODES else None
+        )
+        extra_dim = 2 * (cfg.route_width + 1) if self.endpoints is not None else 0
         self.condition_encoder = (
-            GraphConditionEncoder(cfg.d_model, cfg.condition_dim)
+            GraphConditionEncoder(cfg.d_model, cfg.condition_dim, extra_dim)
             if self.uses_graph_condition
             else None
         )
@@ -606,12 +649,21 @@ class CommunityTransformerFusion(nn.Module):
         self.dta_head = nn.Sequential(nn.Linear(cfg.d_model, cfg.d_model // 2), nn.GELU(), nn.Linear(cfg.d_model // 2, 1))
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
-        tokens = self.token_proj(batch["tokens"])
+        raw = batch["tokens"]
+        if self.cfg.source_blind or self.cfg.disable_degree_features:
+            raw = raw.clone()
+            if self.cfg.source_blind:
+                raw[..., 9] = 0
+            if self.cfg.disable_degree_features:
+                raw[..., 6:9] = 0
+        tokens = self.token_proj(raw)
         b = tokens.shape[0]
         meta = (
             self.source_emb(batch["source_id"]).unsqueeze(1)
             + self.affinity_type_emb(batch["affinity_type_id"]).unsqueeze(1)
         )
+        if self.cfg.source_blind:
+            meta = meta * 0
         cls = self.cls.expand(b, -1, -1) + meta
         if self.uses_prefix:
             if self.frozen_feature_proj is None or self.community_prefix is None:
@@ -677,7 +729,10 @@ class CommunityTransformerFusion(nn.Module):
         elif self.uses_graph_condition:
             if self.condition_encoder is None:
                 raise RuntimeError("graph condition encoder is not initialized")
-            condition = self.condition_encoder(x, mask, graph_bias)
+            endpoints = None
+            if self.endpoints is not None:
+                endpoints, aux["route_swap_changed"] = self.endpoints(batch)
+            condition = self.condition_encoder(x, mask, graph_bias, endpoints)
         else:
             condition = torch.zeros(
                 b,
@@ -685,8 +740,9 @@ class CommunityTransformerFusion(nn.Module):
                 dtype=x.dtype,
                 device=x.device,
             )
+        attention_bias = None if self.cfg.disable_observed_attention else graph_bias
         for layer in self.layers:
-            x = layer(x, condition, mask, graph_bias)
+            x = layer(x, condition, mask, attention_bias)
         cls_out = self.norm(x[:, 0])
         out = {
             "z_dp": cls_out,

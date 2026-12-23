@@ -407,6 +407,7 @@ def evaluate(args) -> Dict:
     missing_paths = [str(path) for path in paths if not path.is_file()]
     if missing_paths:
         raise FileNotFoundError(f"Evaluation files not found: {missing_paths}")
+    cfg.check_inputs(args)
     dataset = PairGraphIterableDataset(
         paths,
         max_samples=args.max_samples,
@@ -423,6 +424,7 @@ def evaluate(args) -> Dict:
         community_summary_path=resolve_project_path(project_dir, args.community_summary_path) if args.community_summary_path else None,
         community_feature_dim=args.community_feature_dim if args.community_summary_path else max(int(cfg.raw_feature_dim) - 10, 0),
         dta_norm_path=resolve_project_path(project_dir, args.dta_norm_path) if args.dta_norm_path else "",
+        strict_communities=cfg.is_v5,
         skip_invalid_rows=args.skip_invalid_rows,
         allow_hash_prefix_fallback=(
             args.allow_hash_prefix_fallback or not uses_prefix
@@ -454,6 +456,10 @@ def evaluate(args) -> Dict:
         "latent_bias_scale": [],
         "observed_edge_density": [],
         "graph_context_norm": [],
+        "route_swap_changed": [],
+        "latent_weighted_activity": [],
+        "latent_location_density": [],
+        "latent_sample_nonzero_probability": [],
     }
     embedding_z = []
     embedding_graph = []
@@ -543,6 +549,7 @@ def evaluate(args) -> Dict:
     probs = [p for p, w in zip(all_probs, dti_weights) if w]
     cls = classification_at_threshold(labels, probs, args.threshold)
     best_cls = best_f1_threshold(labels, probs)
+    training = ckpt.get("training_config") or {}
     dta_metrics = regression_metrics(dta_true_measured, dta_pred_measured)
     dta_metrics["excluded_unmeasured_rows"] = len(dta_true_all) - len(
         dta_true_measured
@@ -551,11 +558,13 @@ def evaluate(args) -> Dict:
         "checkpoint": str(ckpt_path),
         "checkpoint_step": ckpt.get("step"),
         "model_variant": cfg.model_variant,
+        "model_config": vars(cfg),
         "training_seed": (ckpt.get("training_config") or {}).get("seed"),
         "checkpoint_architecture_version": checkpoint_version,
         "legacy_checkpoint": is_legacy,
         "data_paths": [str(p) for p in paths],
         "max_samples": args.max_samples,
+        "trained_with_affinity": bool(training.get("lambda_dta", 1)),
         "dta_normalization_path": (
             str(resolve_project_path(project_dir, args.dta_norm_path))
             if args.dta_norm_path
@@ -581,7 +590,7 @@ def evaluate(args) -> Dict:
                 n_bins=args.calibration_bins,
             ),
         } if labels else None,
-        "dta_measured": dta_metrics,
+        "dta_measured": dta_metrics if training.get("lambda_dta", 1) else None,
         "note": "Quick sample evaluation on pair graph artifacts. It is not a strict held-out benchmark unless the selected shard was excluded from training.",
     }
     for name, vals in aux_values.items():
@@ -680,7 +689,7 @@ def evaluate(args) -> Dict:
     return metrics
 
 
-def main() -> None:
+def main(argv=None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", default="results/step7_ilora_fusion_real/latest_model.pt")
     parser.add_argument("--data-dir", default="data/03_processed/unified")
@@ -728,7 +737,7 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=1.0, help="Temperature scaling for DTI probability calibration.")
     parser.add_argument("--calibration-bins", type=int, default=10)
     parser.add_argument("--embeddings-output", default="", help="Optional .npz file for z_dp and h_graph embeddings.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.temperature <= 0:
         parser.error("--temperature must be positive")
     if args.calibration_bins <= 0:

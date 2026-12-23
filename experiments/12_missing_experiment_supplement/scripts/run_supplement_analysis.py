@@ -139,8 +139,9 @@ def safe_pearson(y_true: np.ndarray, y_pred: np.ndarray) -> float:
 
 
 def compute_metrics(frame: pd.DataFrame) -> dict[str, float]:
-    y = frame["dti_label"].to_numpy(dtype=float)
-    p = frame["dti_prob"].to_numpy(dtype=float)
+    classified = frame.loc[frame["dti_weight"] > 0] if "dti_weight" in frame else frame
+    y = classified["dti_label"].to_numpy(dtype=float)
+    p = classified["dti_prob"].to_numpy(dtype=float)
     measured = frame.loc[frame["dta_weight"] > 0] if "dta_weight" in frame else frame
     affinity_y = measured["affinity_label"].to_numpy(dtype=float)
     affinity_p = measured["affinity_pred"].to_numpy(dtype=float)
@@ -149,7 +150,7 @@ def compute_metrics(frame: pd.DataFrame) -> dict[str, float]:
     out = {
         "auroc": float("nan"),
         "auprc": float("nan"),
-        "f1": float(f1_score(y, pred_label, zero_division=0)),
+        "f1": float(f1_score(y, pred_label, zero_division=0)) if len(y) else float("nan"),
         "rmse": float(math.sqrt(mean_squared_error(affinity_y, affinity_p))) if len(measured) else float("nan"),
         "mae": float(mean_absolute_error(affinity_y, affinity_p)) if len(measured) else float("nan"),
         "pearson": safe_pearson(affinity_y, affinity_p),
@@ -188,18 +189,28 @@ def load_official_best_metrics() -> pd.DataFrame:
 
 def align_predictions(bio: pd.DataFrame, base: pd.DataFrame) -> pd.DataFrame:
     keys = ["pair_id", "source"]
+    if ("dti_weight" in bio) != ("dti_weight" in base):
+        raise ValueError("inconsistent DTI mask schema")
     if ("dta_weight" in bio) != ("dta_weight" in base):
         raise ValueError("cannot mix legacy and measured-only prediction files")
     for frame in (bio, base):
         if frame.empty or frame[keys].isna().any().any():
             raise ValueError("missing prediction keys")
-        if not frame["dti_label"].isin([0, 1]).all() or not frame["dti_prob"].between(0, 1).all():
+        if "dti_weight" in frame:
+            if not frame["dti_weight"].isin([0, 1]).all():
+                raise ValueError("invalid DTI weight")
+            known = frame.loc[frame["dti_weight"] == 1]
+        else:
+            known = frame
+        if not known["dti_label"].isin([0, 1]).all() or not frame["dti_prob"].between(0, 1).all():
             raise ValueError("invalid binary labels or probabilities")
     merged = bio.merge(base, on=keys, suffixes=("_bio", "_base"), validate="one_to_one")
     if len(merged) != len(bio) or len(merged) != len(base):
         raise ValueError("prediction key sets differ")
     if not (merged["dti_label_bio"] == merged["dti_label_base"]).all():
         raise ValueError("DTI labels differ")
+    if "dti_weight" in bio and not (merged["dti_weight_bio"] == merged["dti_weight_base"]).all():
+        raise ValueError("inconsistent DTI masks")
     if "dta_weight" in bio:
         weights = merged[["dta_weight_bio", "dta_weight_base"]].to_numpy(dtype=float)
         if not np.isfinite(weights).all() or (weights < 0).any() or not np.array_equal(weights[:, 0], weights[:, 1]):
@@ -234,6 +245,8 @@ def paired_bootstrap(n_boot: int = 1000, seed: int = 20260620) -> dict[str, pd.D
         fields = ["dti_label", "dti_prob", "affinity_label", "affinity_pred"]
         frame = pd.DataFrame({field: merged[f"{field}_{side}"] for field in fields})
         frame["dta_weight"] = merged["measured"]
+        if "dti_weight_bio" in merged:
+            frame["dti_weight"] = merged["dti_weight_bio"]
         return frame
 
     bio_frame = predictions("bio")

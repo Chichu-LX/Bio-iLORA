@@ -137,10 +137,10 @@ def maybe_float(value) -> Optional[float]:
 def safe_label(value) -> Optional[int]:
     if value is None or value == "" or str(value).lower() == "nan":
         return None
-    try:
-        return int(float(value))
-    except Exception:
-        return None
+    label = float(value)
+    if label not in (0.0, 1.0):
+        raise ValueError(f"invalid binary label {value!r}")
+    return int(label)
 
 
 def pa_from_nm(value_nm: float) -> float:
@@ -170,6 +170,7 @@ def detect_communities(num_nodes: int, edges: List[Tuple[int, int, float]], reso
                 leidenalg.RBConfigurationVertexPartition,
                 weights="weight",
                 resolution_parameter=resolution,
+                seed=42,
             )
             communities = [sorted(map(int, comm)) for comm in part if len(comm) > 0]
             if communities:
@@ -226,6 +227,24 @@ def atom_interaction_counts(atom: Chem.Atom) -> Dict[str, int]:
         "acidic": int(charge < 0),
         "basic": int(charge > 0),
     }
+
+
+@lru_cache(maxsize=200000)
+def canonical_drug_key(smiles: str) -> str:
+    """Exact RDKit graph identity. Keep stereo, isotope, charge and salt fragments."""
+    mol = Chem.MolFromSmiles(smiles.strip())
+    if mol is None or not mol.GetNumAtoms():
+        raise ValueError("cannot assign canonical identity to an invalid drug")
+    canonical = Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+@lru_cache(maxsize=50000)
+def canonical_protein_key(sequence: str) -> str:
+    cleaned = "".join(sequence.split()).upper()
+    if not cleaned or not re.fullmatch("[A-Z]+", cleaned):
+        raise ValueError("missing or invalid protein sequence for cold split")
+    return hashlib.sha256(cleaned.encode()).hexdigest()
 
 
 def common_interaction_vector(counts: Dict[str, float], size: int) -> List[float]:
@@ -854,6 +873,7 @@ def build_unified_pairs(out_dir: Path, datasets: Sequence[str], max_pairs_per_da
                 counters["rows"] += 1
                 counters[f"rows_{rec['source']}"] += 1
                 label = rec.get("dti_label", "")
+                counters[f"{rec['source']}_dti_{label if label != '' else 'unknown'}"] += 1
                 counters[f"dti_{label if label != '' else 'unknown'}"] += 1
                 counters[f"affinity_rule_{rec['affinity_rule']}"] += 1
                 if counters["rows"] % 250000 == 0:
@@ -1066,7 +1086,13 @@ def pair_worker(
                 "source": row["source"],
                 "drug_id": row["drug_id"],
                 "target_id": row["target_id"],
+                "canonical_drug": canonical_drug_key(row["smiles"]),
+                "canonical_protein": canonical_protein_key(row["protein_sequence"]),
                 "dti_label": safe_label(row["dti_label"]),
+                "dti_weight": int(safe_label(row["dti_label"]) is not None),
+                "dta_weight": int(row["affinity_rule"] != "dti_negative_forced_zero"
+                                  and maybe_float(row["affinity_label"]) is not None),
+                "original_affinity_type": row["original_affinity_type"],
                 "affinity_label": maybe_float(row["affinity_label"]),
                 "affinity_type": row["affinity_type"],
                 "affinity_rule": row["affinity_rule"],
@@ -1078,6 +1104,8 @@ def pair_worker(
                 "macro_cross_edges": macro_edges,
             }
             write_jsonl(out, rec)
+            label = rec["dti_label"] if rec["dti_weight"] else "unknown"
+            counters[f"{rec['source']}_dti_{label}"] += 1
             counters["written"] += 1
             if counters["rows_seen"] % 50000 == 0:
                 print(f"[pairs:{shard_id}] seen={counters['rows_seen']} written={counters['written']}", flush=True)

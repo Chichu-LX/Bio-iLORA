@@ -309,7 +309,8 @@ def test_all_active_variants_forward_backward_without_unused_parameters(
     variant: str,
 ) -> None:
     torch.manual_seed(11)
-    dataset = SyntheticCommunityDataset(size=4, max_tokens=10)
+    dim = 20 if variant == "v5_edge_routing_ilora" else 10
+    dataset = SyntheticCommunityDataset(size=4, max_tokens=10, feature_dim=dim)
     batch = next(
         iter(
             DataLoader(
@@ -319,7 +320,7 @@ def test_all_active_variants_forward_backward_without_unused_parameters(
             )
         )
     )
-    model = CommunityTransformerFusion(tiny_config(variant))
+    model = CommunityTransformerFusion(tiny_config(variant, raw_feature_dim=dim))
     output = model(batch)
     loss = output["dti_logits"].square().mean() + output["dta_pred"].square().mean()
     if "poisson_kl" in output:

@@ -52,3 +52,13 @@ def test_mismatched_predictions_fail(column):
     other.loc[0, column] = "missing" if column == "pair_id" else 0 if column != "affinity_label" else 1
     with pytest.raises(ValueError):
         supplement.align_predictions(frame, other)
+
+
+def test_dti_unknown_still_contributes_to_measured_affinity():
+    frame = predictions()
+    frame["dti_weight"] = [1, 0]
+    frame.loc[1, ["dti_label", "dti_prob", "dta_weight"]] = [-1, 1.0, 1]
+    metrics = supplement.compute_metrics(frame)
+    assert metrics["f1"] == 1 and metrics["rmse"] > 1
+    with pytest.raises(ValueError, match="DTI"):
+        supplement.align_predictions(frame, frame.drop(columns="dti_weight"))

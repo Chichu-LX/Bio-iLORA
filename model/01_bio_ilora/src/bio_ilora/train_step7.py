@@ -24,7 +24,8 @@ from .dataset import (
     collate_community_batch,
     discover_pair_graph_paths,
 )
-from .model import CommunityTransformerFusion, PREFIX_MODEL_VARIANTS, Step7Config
+from . import edge_routing
+from .model import ACTIVE_MODEL_VARIANTS, CommunityTransformerFusion, PREFIX_MODEL_VARIANTS, Step7Config
 
 
 def find_project_dir() -> Path:
@@ -136,7 +137,7 @@ def latent_regularization(
 def train_smoke(args) -> None:
     set_seed(args.seed)
     device = torch.device(args.device if torch.cuda.is_available() or args.device == "cpu" else "cpu")
-    raw_feature_dim = args.raw_feature_dim if args.raw_feature_dim > 0 else 10
+    raw_feature_dim = args.raw_feature_dim if args.raw_feature_dim > 0 else (20 if args.model_variant == edge_routing.VARIANT else 10)
     cfg = Step7Config(
         raw_feature_dim=raw_feature_dim,
         d_model=args.d_model,
@@ -146,6 +147,11 @@ def train_smoke(args) -> None:
         latent_graph_dim=args.latent_graph_dim,
         model_variant=args.model_variant,
         entity_prefix_dropout=args.entity_prefix_dropout,
+        route_mode=args.route_mode,
+        route_width=args.route_width,
+        disable_observed_attention=args.disable_observed_attention,
+        source_blind=args.source_blind,
+        disable_degree_features=args.disable_degree_features,
         latent_edge_threshold=args.latent_edge_threshold,
         latent_density_target=args.latent_density_target,
         latent_bias_scale_init=args.latent_bias_scale_init,
@@ -299,6 +305,11 @@ def train_real(args) -> None:
         latent_graph_dim=args.latent_graph_dim,
         model_variant=args.model_variant,
         entity_prefix_dropout=args.entity_prefix_dropout,
+        route_mode=args.route_mode,
+        route_width=args.route_width,
+        disable_observed_attention=args.disable_observed_attention,
+        source_blind=args.source_blind,
+        disable_degree_features=args.disable_degree_features,
         latent_edge_threshold=args.latent_edge_threshold,
         latent_density_target=args.latent_density_target,
         latent_bias_scale_init=args.latent_bias_scale_init,
@@ -321,6 +332,7 @@ def train_real(args) -> None:
             "--allow-hash-prefix-fallback only for an explicitly labelled "
             "diagnostic."
         )
+    cfg.check_inputs(args)
     dataset = PairGraphIterableDataset(
         paths,
         max_samples=args.max_samples,
@@ -338,6 +350,8 @@ def train_real(args) -> None:
         frozen_feature_dim=cfg.frozen_feature_dim,
         community_summary_path=resolve_optional_project_path(project_dir, args.community_summary_path),
         community_feature_dim=args.community_feature_dim if args.community_summary_path else 0,
+        strict_communities=cfg.is_v5,
+        dti_only=args.lambda_dta == 0,
         skip_invalid_rows=args.skip_invalid_rows,
         allow_hash_prefix_fallback=(
             args.allow_hash_prefix_fallback or not uses_prefix
@@ -382,6 +396,8 @@ def train_real(args) -> None:
                 f"checkpoint architecture_version={checkpoint_version}, "
                 f"current={cfg.architecture_version}."
             )
+        if cfg.is_v5 and ckpt.get("config") != vars(cfg):
+            raise RuntimeError("V5 resume requires identical model and control settings")
         raw_model = model.module if hasattr(model, "module") else model
         raw_model.load_state_dict(ckpt["model_state"], strict=True)
         if "optimizer_state" in ckpt:
@@ -420,6 +436,7 @@ def train_real(args) -> None:
     accum_count = 0
     pending_microbatches = 0
     samples_seen_since_resume = 0
+    supervised = torch.zeros(2, device=device, dtype=torch.long)
     num_passes = 1 if args.repeat_data else args.epochs
     batches = itertools.chain.from_iterable(loader for _ in range(num_passes))
     for batch in batches:
@@ -430,6 +447,7 @@ def train_real(args) -> None:
         loss_dti = masked_mean(bce(out["dti_logits"], batch["dti_label"]), batch["dti_weight"])
         weight = effective_dta_weight(batch, args.dta_negative_weight)
         loss_dta = masked_mean(dta_loss_values(out["dta_pred"], batch["dta_label"], args.dta_loss, args.dta_huber_beta), weight)
+        supervised += torch.stack([(batch["dti_weight"] > 0).sum(), (weight > 0).sum()])
         loss_latent = latent_regularization(out, args.latent_poisson_weight, args.latent_laplace_weight, args.latent_density_weight)
         loss = args.lambda_dti * loss_dti + args.lambda_dta * loss_dta + args.lambda_latent * loss_latent
         if not torch.isfinite(loss):
@@ -451,7 +469,7 @@ def train_real(args) -> None:
         accum_dta += float(dta_mean.item())
         accum_latent += float(latent_mean.item())
         accum_count += 1
-        if step % args.log_every == 0:
+        if step % args.log_every == 0 or step == args.max_steps:
             row = {
                 "step": step,
                 "loss": accum_loss / max(accum_count, 1),
@@ -459,6 +477,8 @@ def train_real(args) -> None:
                 "loss_dta": accum_dta / max(accum_count, 1),
                 "loss_latent": accum_latent / max(accum_count, 1),
                 "samples_seen_since_resume_per_rank": samples_seen_since_resume,
+                "dti_rows_per_rank": int(supervised[0]) if args.lambda_dti else 0,
+                "dta_rows_per_rank": int(supervised[1]) if args.lambda_dta else 0,
                 "elapsed_sec": round(time.time() - start, 2),
                 "resumed_from_step": start_step,
                 "world_size": dist.get_world_size() if is_dist() else 1,
@@ -490,7 +510,7 @@ def train_real(args) -> None:
     cleanup_distributed()
 
 
-def main() -> None:
+def main(argv=None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["smoke", "train-real"], default="smoke")
     parser.add_argument("--device", default="cuda:0")
@@ -550,16 +570,14 @@ def main() -> None:
     parser.add_argument("--raw-feature-dim", type=int, default=0, help="Raw community token dim. If 0, infer from community summary settings.")
     parser.add_argument(
         "--model-variant",
-        choices=[
-            "v1_baseline",
-            "v2_prefix_frozen",
-            "v3_latent_ilora",
-            "v4_routing_ilora",
-            "static_lora",
-            "token_pooled_dynamic_lora",
-        ],
+        choices=sorted(ACTIVE_MODEL_VARIANTS),
         default="v4_routing_ilora",
     )
+    parser.add_argument("--route-mode", choices=edge_routing.MODES, default="paired")
+    parser.add_argument("--route-width", type=int, default=32)
+    parser.add_argument("--disable-observed-attention", action="store_true")
+    parser.add_argument("--source-blind", action="store_true")
+    parser.add_argument("--disable-degree-features", action="store_true")
     parser.add_argument("--find-unused-parameters", action="store_true")
     parser.add_argument("--lambda-dti", type=float, default=0.5)
     parser.add_argument("--lambda-dta", type=float, default=0.5)
@@ -589,7 +607,7 @@ def main() -> None:
     parser.add_argument("--dta-norm-path", default="", help="Path to dta_norm_params.json for per-source DTA normalization.")
     parser.add_argument("--entity-prefix-dropout", type=float, default=0.0, help="Dropout applied to frozen drug/protein prefix embeddings during training.")
     parser.add_argument("--skip-invalid-rows", action="store_true", help="Skip malformed JSONL rows instead of failing fast.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.d_model <= 0 or args.heads <= 0 or args.d_model % args.heads != 0:
         parser.error("--d-model must be positive and divisible by --heads")
     if args.layers <= 0 or args.batch_size <= 0 or args.epochs <= 0:

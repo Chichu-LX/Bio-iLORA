@@ -233,8 +233,14 @@ def _squash_numeric(value: float) -> float:
     return sign * min(math.log1p(abs(float(value))) / math.log1p(256.0), 1.0)
 
 
-def _feature_from_community(comm: Dict, output_dim: int, fallback_key: str) -> List[float]:
+def _feature_from_community(comm: Dict, output_dim: int, fallback_key: str, strict: bool = False) -> List[float]:
     raw = comm.get("feature_vector") or comm.get("interaction_vector")
+    if strict:
+        if not isinstance(raw, list) or len(raw) < output_dim or not all(
+            math.isfinite(float(x)) for x in raw[:output_dim]
+        ):
+            raise ValueError(f"missing, short or invalid community vector: {fallback_key}")
+        return [_squash_numeric(float(x)) for x in raw[:output_dim]]
     values: List[float] = []
     if isinstance(raw, list):
         for item in raw:
@@ -281,7 +287,10 @@ def _feature_from_community(comm: Dict, output_dim: int, fallback_key: str) -> L
 class CommunityFeatureProvider:
     """Join compact per-community summary features back into pair graph rows."""
 
-    def __init__(self, summary_path: str | Path | None, output_dim: int = 8) -> None:
+    def __init__(self, summary_path: str | Path | None, output_dim: int = 8, strict: bool = False) -> None:
+        self.strict = strict
+        if strict and (not summary_path or output_dim <= 0):
+            raise ValueError("V5 requires a community summary and positive feature dimension")
         self.path = Path(summary_path) if summary_path else None
         self.output_dim = max(int(output_dim), 0)
         self.features: dict[tuple[str, str], dict[str, List[List[float]]]] = {}
@@ -299,21 +308,27 @@ class CommunityFeatureProvider:
                 try:
                     row = json.loads(line)
                 except json.JSONDecodeError:
+                    if strict:
+                        raise
                     continue
                 entity_type = str(row.get("entity_type", "")).lower()
                 entity_id = str(row.get("entity_id", ""))
                 if not entity_id or entity_type not in {"drug", "protein"}:
                     continue
+                if strict and (entity_type, entity_id) in self.features:
+                    raise ValueError(f"duplicate community summary: {entity_type}:{entity_id}")
                 if "small_features" in row or "macro_features" in row:
+                    if strict:
+                        raise ValueError("V5 needs original community vectors, not legacy feature caches")
                     small = [list(map(float, x[: self.output_dim])) for x in (row.get("small_features") or [])]
                     macro = [list(map(float, x[: self.output_dim])) for x in (row.get("macro_features") or [])]
                 else:
                     small = [
-                        _feature_from_community(comm, self.output_dim, f"{entity_type}:{entity_id}:small:{i}")
+                        _feature_from_community(comm, self.output_dim, f"{entity_type}:{entity_id}:small:{i}", strict)
                         for i, comm in enumerate(row.get("small_communities") or [])
                     ]
                     macro = [
-                        _feature_from_community(comm, self.output_dim, f"{entity_type}:{entity_id}:macro:{i}")
+                        _feature_from_community(comm, self.output_dim, f"{entity_type}:{entity_id}:macro:{i}", strict)
                         for i, comm in enumerate(row.get("macro_communities") or [])
                     ]
                 self.features[(entity_type, entity_id)] = {"small": small, "macro": macro}
@@ -327,6 +342,8 @@ class CommunityFeatureProvider:
         values = bucket.get(scale, [])
         if 0 <= idx < len(values):
             return values[idx]
+        if self.strict:
+            raise KeyError(f"missing community vector: {entity_type}:{entity_id}:{scale}:{idx}")
         return stable_hash_vector(f"{entity_type}:{entity_id}:{scale}:{idx}", self.output_dim)
 
     def get_mismatch(self, entity_type: str, entity_id: str, scale: str, idx: int, salt: str) -> List[float]:
@@ -375,10 +392,14 @@ class SyntheticCommunityDataset(Dataset):
             dtype=torch.long,
         )
         graph_bias = torch.zeros(n, n)
+        if self.feature_dim > 10:
+            tokens[:, :2] = torch.nn.functional.one_hot(token_side, 2)
+            tokens[:, 2:4] = torch.nn.functional.one_hot(torch.arange(n) % 2, 2)
         for _ in range(random.randint(n, n * 2)):
             i = random.randrange(split)
             j = random.randrange(split, n)
-            graph_bias[i, j] = graph_bias[j, i] = random.random()
+            if self.feature_dim <= 10 or tokens[i, 2] == tokens[j, 2]:
+                graph_bias[i, j] = graph_bias[j, i] = random.random()
         dti = float(random.random() > 0.35)
         dta = torch.tensor(random.random() * 10 if dti else 0.0, dtype=torch.float32)
         return {
@@ -426,6 +447,8 @@ class PairGraphIterableDataset(IterableDataset):
         frozen_feature_dim: int = 32,
         community_summary_path: str | Path | None = None,
         community_feature_dim: int = 0,
+        strict_communities: bool = False,
+        dti_only: bool = False,
         skip_invalid_rows: bool = False,
         allow_hash_prefix_fallback: bool = True,
     ) -> None:
@@ -491,10 +514,13 @@ class PairGraphIterableDataset(IterableDataset):
             frozen_feature_dim,
             allow_hash_fallback=allow_hash_prefix_fallback,
         )
-        self.community_features = CommunityFeatureProvider(community_summary_path, community_feature_dim)
+        self.community_features = CommunityFeatureProvider(community_summary_path, community_feature_dim, strict_communities)
         self.skip_invalid_rows = bool(skip_invalid_rows)
+        self.dti_only = dti_only
 
     def _keep_row(self, row: Dict) -> bool:
+        if self.dti_only and (row.get("dti_label") in (None, "") or not float(row.get("dti_weight", 1))):
+            return False
         src = str(row.get("source", "")).lower()
         pair_id = str(row.get("unified_pair_id", ""))
         if self.include_sources and src not in self.include_sources:
@@ -610,8 +636,8 @@ def _validated_truncated_edges(
                 f"counts: ligand_index={li}, protein_index={pi}, "
                 f"counts=({raw_ligand_count}, {raw_protein_count})"
             )
-        if not math.isfinite(weight):
-            raise ValueError(f"cross edge weight must be finite, got {weight!r}")
+        if not math.isfinite(weight) or weight < 0:
+            raise ValueError(f"cross edge weight must be finite and nonnegative, got {weight!r}")
         if li < kept_ligand_count and pi < kept_protein_count:
             clean.append(
                 {
@@ -774,6 +800,16 @@ def pair_graph_to_sample(
     drug_id = str(row.get("drug_id", ""))
     target_id = str(row.get("target_id", ""))
     community_features = community_features or CommunityFeatureProvider(None, 0)
+    if community_features.strict:
+        for kind, key, n_small, n_macro in [
+            ("drug", drug_id, n_ls_raw, n_lm_raw), ("protein", target_id, n_ps_raw, n_pm_raw)
+        ]:
+            summary = community_features.features.get((kind, key), {})
+            if min(n_small, n_macro) <= 0 or any(
+                len(summary.get(scale, [])) != count
+                for scale, count in [("small", n_small), ("macro", n_macro)]
+            ):
+                raise ValueError(f"missing or mismatched community counts for {kind}:{key}")
     seed = str(row.get("unified_pair_id") or row.get("source_pair_id") or row.get("drug_id", ""))
     if graph_mode == "semantic_edge_shuffle":
         ls_feature_idx = _permutation(n_ls, f"{seed}:ls_features")
