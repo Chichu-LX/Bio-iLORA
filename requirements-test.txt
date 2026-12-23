@@ -1,0 +1,9 @@
+pytest>=7
+numpy
+torch>=2.2
+scikit-learn>=1.0
+pandas
+rdkit
+matplotlib
+biopython
+requests
